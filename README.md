@@ -1,6 +1,7 @@
 # circumscribe
 
 ```bash
+sudo -v
 curl -L 'https://github.com/Manchick0/circumscribe/blob/master/circumscribe.py?raw=true' | python3
 ```
 
