@@ -23,10 +23,11 @@ def main() -> None:
         if directory.exists():
             subprocess.run(["git", "pull"], check=True, cwd=directory)
             subprocess.run(["make", "circumscribe"], check=True, cwd=directory)
+            subprocess.run(["ln", "-fs", directory / "circumscribe", "/usr/local/bin"], check=True)
             return ()
         subprocess.run(["git", "clone", REPOSITORY, directory], check=True)
         subprocess.run(["make", "circumscribe"], check=True, cwd=directory)
-        subprocess.run(["ln", "-frs", "circumscribe", "/usr/bin/circumscribe"], check=True, cwd=directory)
+        subprocess.run(["ln", "-fs", directory / "circumscribe", "/usr/local/bin"], check=True)
         return ()
     sys.exit("'circumscribe.py' does not support Windows.")
     return ()

@@ -1,7 +1,7 @@
 # circumscribe
 
 ```bash
-curl https://github.com/Manchick0/circumscribe/blob/master/circumscribe.py?raw=true | python3
+curl -L 'https://github.com/Manchick0/circumscribe/blob/master/circumscribe.py?raw=true' | python3
 ```
 
 A general-purpose macro tool. When run against a directory, circumscribe recursively

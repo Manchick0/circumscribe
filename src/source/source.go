@@ -312,9 +312,9 @@ func (self Excerpt) Render() string {
 			int(math.Log10(float64(self.interval[1].line)))+1,
 		)
 		if line == 0 {
-			return fmt.Sprintf("%s %s | %s", sgr.Sequence(sgr.Pebble), strings.Repeat(" ", length), sgr.Terminate)
+			return sgr.Escape(fmt.Sprintf(" %s | ", strings.Repeat(" ", length)), sgr.Slate)
 		}
-		return fmt.Sprintf("%s %*d | %s", sgr.Sequence(sgr.Pebble), length, line, sgr.Terminate)
+		return sgr.Escape(fmt.Sprintf(" %*d | ", length, line), sgr.Slate)
 	}
 	begin := max(strings.LastIndex(self.source.content[:self.interval[0].absolute], "\n")+1, 0)
 	end := func() int {

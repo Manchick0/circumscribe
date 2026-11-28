@@ -15,6 +15,7 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+	"time"
 )
 
 const USAGE = `usage: circumscribe <command> <args> [...flags]
@@ -38,8 +39,7 @@ substitute <path>      Substitute either the provided file or all circumscribed
                        [-m | --mirror]      When substituting a directory, copy
                                             the rest of the directory unchanged.
 
-                       [-n | --no-newline]  When substituting to the stdout, do not
-                                            append a newline at the end.
+                       [-s | --silent]      Do not report the substitution progress.
 
 evaluate <expression>  Evaluate the given expression, with regard to the definitions 
                        in the appropriate context file.
@@ -279,11 +279,7 @@ func substituteFile(path string, envm env.Environment[ast.Macro], envp env.Envir
 					// If neither [-o <path>] nor [--output <path>]
 					// was provided, write to the stdout by default.
 					if flags.output == nil {
-						if flags.nonewline {
-							fmt.Print(s10n)
-							return nil
-						}
-						fmt.Println(s10n)
+						fmt.Print(s10n)
 						return nil
 					}
 					// Otherwise, write to the provided path.
@@ -315,9 +311,14 @@ func substituteDir(path string, envm env.Environment[ast.Macro], envp env.Enviro
 						if submatch != nil {
 							err := os.MkdirAll(sibling, 0755)
 							if err == nil {
+								timestamp := time.Now()
 								s10n, err := substitute(rel, string(content), envm, envp)
+								elapsed := time.Since(timestamp)
 								if err == nil {
 									normalized := fmt.Sprintf("%s.%s", submatch[1], submatch[2])
+									if flags.report {
+										fmt.Printf("+ %s %dms\n", sgr.Escape(rel, sgr.Lemon), elapsed.Milliseconds())
+									}
 									return os.WriteFile(filepath.Join(sibling, normalized), []byte(s10n), 0644)
 								}
 								return err
@@ -329,6 +330,9 @@ func substituteDir(path string, envm env.Environment[ast.Macro], envp env.Enviro
 						if flags.mirror {
 							err := os.MkdirAll(sibling, 0755)
 							if err == nil {
+								if flags.report {
+									fmt.Printf("- %s \n", sgr.Escape(rel, sgr.Slate))
+								}
 								return os.WriteFile(filepath.Join(sibling, entry), content, 0644)
 							}
 							return err
@@ -373,6 +377,17 @@ func substitute(name string, content string, envm env.Environment[ast.Macro], en
 	var buffer strings.Builder
 	for reader.CanRead() {
 		if reader.ReadOnly("<") {
+			// <#...>
+			if reader.ReadOnly("#") {
+				for reader.CanRead() {
+					if reader.IsAt(">") {
+						reader.Read()
+						break
+					}
+					reader.Read()
+				}
+				continue
+			}
 			body, diagnostic := parser.ReadExpression(&reader, parser.All, true)
 			if diagnostic == nil {
 				_, diagnostic := ast.Compile(body, envm, envp, env.Branch[ast.Macro]{})
@@ -597,13 +612,13 @@ func root() (string, error) {
 // executable. These are different from
 // options: those are collected separately.
 type Flags struct {
-	output    *string  // The output path, or nil if none was given         (substitute)
-	context   []string // The content file(s), empty if none were given     (evaluate, substitute, infer init)
-	standard  bool     // Whether to only include the standard library      (evaluate, substitute, infer)
-	mirror    bool     // Whether to mirror the rest of the directory       (substitute)
-	nonewline bool     // Whether to not append a newline  					(substitute)
-	force     bool     // Whether to create .circumscribe if one is present (init)
-	empty     bool     // Whether to create an empty .circumscribe          (init)
+	output   *string  // The output path, or nil if none was given         (substitute)
+	context  []string // The content file(s), empty if none were given     (evaluate, substitute, infer init)
+	standard bool     // Whether to only include the standard library      (evaluate, substitute, infer)
+	mirror   bool     // Whether to mirror the rest of the directory       (substitute)
+	report   bool     // Whether to report the substitution progress.	   (substitute)
+	force    bool     // Whether to create .circumscribe if one is present (init)
+	empty    bool     // Whether to create an empty .circumscribe          (init)
 }
 
 // Compute the context file, containing
@@ -657,7 +672,15 @@ func (self Flags) ResolveContext() ([]string, error) {
 
 func parseArgs(args []string) ([]string, Flags, error) {
 	options := []string{}
-	flags := Flags{}
+	flags := Flags{
+		output:   nil,
+		context:  []string{},
+		standard: false,
+		mirror:   false,
+		report:   true,
+		force:    false,
+		empty:    false,
+	}
 	for position := 0; position < len(args); position++ {
 		argument := args[position]
 		switch argument {
@@ -701,8 +724,8 @@ func parseArgs(args []string) ([]string, Flags, error) {
 		case "--force", "-f":
 			flags.force = true
 			continue
-		case "--no-newline", "-n":
-			flags.nonewline = true
+		case "--silent", "-s":
+			flags.report = false
 			continue
 		case "--standard", "-std", "-awk":
 			flags.standard = true

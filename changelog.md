@@ -1,3 +1,19 @@
+# circumscribe 0.4.3
+> November 28, 2026
+
+Introduce comments in circumscribed files and
+report the progress of 'circumscribe substitute'.
+Fix the installation process on MacOS.
+
+- Circumscribed files may now contain inline
+  comments in the form of '<#...>'
+
+- The '--no-newline' flag is now the standard behavior,
+  the flag was hence removed.
+
+- The '--silent' flag, aliased '-s' was introduced as an
+  option to not report the substitution progress.
+
 # circumscribe 0.4.2
 > November 22, 2026
 
