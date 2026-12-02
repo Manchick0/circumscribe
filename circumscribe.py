@@ -1,4 +1,4 @@
-#!usr/bin/env python
+#!/usr/bin/env python3
 import sys
 import os
 import subprocess
@@ -24,13 +24,13 @@ def main() -> None:
             subprocess.run(["git", "pull"], check=True, cwd=directory)
             subprocess.run(["make", "circumscribe"], check=True, cwd=directory)
             subprocess.run(["ln", "-fs", directory / "circumscribe", "/usr/local/bin"], check=True)
-            return ()
+            return
         subprocess.run(["git", "clone", REPOSITORY, directory], check=True)
         subprocess.run(["make", "circumscribe"], check=True, cwd=directory)
         subprocess.run(["ln", "-fs", directory / "circumscribe", "/usr/local/bin"], check=True)
-        return ()
+        return
     sys.exit("'circumscribe.py' does not support Windows.")
-    return ()
+    return
 
 if __name__ == "__main__":
     main()
