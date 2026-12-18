@@ -4,9 +4,12 @@ import (
 	"circumscribe/env"
 	"circumscribe/pat"
 	"circumscribe/source"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -138,6 +141,42 @@ var (
 				return string(content), err
 			}
 			return "", err
+		},
+		Pattern: pat.StdAny,
+		Pure:    false,
+	}
+	// shell()
+	// ---
+	// Execute the given shell
+	// command. Here be dragons!
+	//
+	// - I sincerely hope this
+	// works on the niche gaming
+	// OS too.
+	StdShell = Native{
+		Identifier: "shell",
+		Params:     []Parameter{{Name: "expression", Pattern: pat.StdAny}},
+		Body: func(args []string) (string, error) {
+			var stdout, stderr strings.Builder
+			cmd := func() *exec.Cmd {
+				if runtime.GOOS == "windows" {
+					return exec.Command("cmd", "/C", args[0])
+				}
+				return exec.Command("sh", "-c", args[0])
+			}()
+			cmd.Stdout = &stdout
+			cmd.Stderr = &stderr
+			err := cmd.Run()
+			if err != nil {
+				// On a non-zero exit code,
+				// return the captured stderr
+				// as the error.
+				if _, ok := errors.AsType[*exec.ExitError](err); ok {
+					return "", errors.New(stderr.String())
+				}
+				return "", err
+			}
+			return strings.TrimRight(stdout.String(), "\x0A"), nil
 		},
 		Pattern: pat.StdAny,
 		Pure:    false,

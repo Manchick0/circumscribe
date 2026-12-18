@@ -9,7 +9,9 @@ import (
 	"circumscribe/source"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -32,6 +34,8 @@ substitute <path>      Substitute either the provided file or all circumscribed
 
                        [-c <path>]          Read definitions from the given path
                        [--context <path>]   instead of the usual '.circumscribe'.
+                                            When given a URL, fetches its contents
+                                            instead.
 
                        [-std | -awk]        Only use the standard library, do not
                        [--standard]         require '.circumscribe'.
@@ -46,6 +50,8 @@ evaluate <expression>  Evaluate the given expression, with regard to the definit
 
                        [-c <path>]         Read definitions from the given path
                        [--context <path>]  instead of the usual '.circumscribe'.
+                                           When given a URL, fetches its contents
+                                           instead.
 
                        [-std | -awk]        Only use the standard library, do not
                        [--standard]         require '.circumscribe'.
@@ -55,6 +61,8 @@ infer <identifier>     Infer the type the given macro, with regard to the defini
 
                        [-c <path>]         Read definitions from the given path
                        [--context <path>]  instead of the usual '.circumscribe'.
+                                           When given a URL, fetches its contents
+                                           instead.
 
                        [-std | -awk]        Only use the standard library, do not
                        [--standard]         require '.circumscribe'.
@@ -83,6 +91,11 @@ const STANDARD = "standard.circumscribe"
 // A RegExp representing a *circumscribed*
 // basename in form of <name>(.extension).
 var Circumscribed = regexp.MustCompile(`^<(.*)>(?:\.(.*))?$`)
+
+// A RegExp representing an http(s) URL.
+// Context paths that match this RegExp
+// are fetched instead.
+var URL = regexp.MustCompile(`https?://(www\.)?[-a-zA-Z0-9@:%._\+~#=]{1,256}\.[a-zA-Z0-9()]{1,6}\b([-a-zA-Z0-9()@:%_\+.~#?&//=]*)`)
 
 // The version of the circumscribe executable,
 // passed with the linker flags.
@@ -436,9 +449,27 @@ func initEnvironment(flags Flags) (env.Environment[ast.Macro], env.Environment[p
 				// Self-hosting the userspace
 				envm.Root, envp.Root = &envm, &envp
 				for _, ctx := range context {
-					content, err := os.ReadFile(ctx)
+					content, err := func() ([]byte, error) {
+						if URL.MatchString(ctx) {
+							response, err := http.Get(ctx)
+							if err == nil {
+								defer response.Body.Close()
+								if response.StatusCode >= 200 && response.StatusCode < 300 {
+									return io.ReadAll(response.Body)
+								}
+								return nil, fmt.Errorf("Could not fetch from '%s'", ctx)
+							}
+							return nil, err
+						}
+						return os.ReadFile(ctx)
+					}()
 					if err == nil {
-						name, err := filepath.Rel(cwd, ctx)
+						name, err := func() (string, error) {
+							if URL.MatchString(ctx) {
+								return ctx, nil
+							}
+							return filepath.Rel(cwd, ctx)
+						}()
 						if err == nil {
 							reader := source.NewReader(name, string(content))
 							for {
@@ -518,6 +549,7 @@ func stdlib() (env.Environment[ast.Macro], env.Environment[pat.Pattern], error) 
 						"lowercase'": ast.StdLowercase,
 						"reverse'":   ast.StdReverse,
 						"length'":    ast.StdLength,
+						"shell'":     ast.StdShell,
 						"head'":      ast.StdHead,
 						"tail'":      ast.StdTail,
 						"trim'":      ast.StdTrim,
@@ -537,37 +569,37 @@ func stdlib() (env.Environment[ast.Macro], env.Environment[pat.Pattern], error) 
 			envm.Root, envp.Root = &envm, &envp
 			for {
 				entry, err := parser.ReadEntry(&reader)
-				if err == nil {
-					if entry != nil {
-						if entry, ok := entry.(parser.Macro); ok {
-							if _, ok := envm.Entries[entry.Identifier]; ok {
-								return env.Environment[ast.Macro]{},
-									env.Environment[pat.Pattern]{},
-									source.Diagnose(fmt.Sprintf("Duplicate declaration of '%s'", entry.Identifier), entry.Excerpt)
-							}
-							envm.Entries[entry.Identifier] = entry.Macro
-							continue
-						}
-						if entry, ok := entry.(parser.Pattern); ok {
-							if _, ok := envp.Entries[entry.Identifier]; ok {
-								return env.Environment[ast.Macro]{},
-									env.Environment[pat.Pattern]{},
-									source.Diagnose(fmt.Sprintf("Duplicate declaration of '%s'", entry.Identifier), entry.Excerpt)
-							}
-							envp.Entries[entry.Identifier] = entry.Pattern
-							continue
-						}
-						panic(reflect.TypeOf(entry))
-					}
-					break
+				if err != nil {
+					return env.Environment[ast.Macro]{}, env.Environment[pat.Pattern]{}, err
 				}
-				return env.Environment[ast.Macro]{}, env.Environment[pat.Pattern]{}, err
+				if entry != nil {
+					if entry, ok := entry.(parser.Macro); ok {
+						if _, ok := envm.Entries[entry.Identifier]; ok {
+							return env.Environment[ast.Macro]{},
+								env.Environment[pat.Pattern]{},
+								source.Diagnose(fmt.Sprintf("Duplicate declaration of '%s'", entry.Identifier), entry.Excerpt)
+						}
+						envm.Entries[entry.Identifier] = entry.Macro
+						continue
+					}
+					if entry, ok := entry.(parser.Pattern); ok {
+						if _, ok := envp.Entries[entry.Identifier]; ok {
+							return env.Environment[ast.Macro]{},
+								env.Environment[pat.Pattern]{},
+								source.Diagnose(fmt.Sprintf("Duplicate declaration of '%s'", entry.Identifier), entry.Excerpt)
+						}
+						envp.Entries[entry.Identifier] = entry.Pattern
+						continue
+					}
+					panic(reflect.TypeOf(entry))
+				}
+				break
 			}
 			for _, entry := range envm.Entries {
 				if entry, ok := entry.(*ast.Source); ok {
-					diagnostic := entry.Compile(envm, envp, env.Branch[ast.Macro]{})
-					if diagnostic != nil {
-						return env.Environment[ast.Macro]{}, env.Environment[pat.Pattern]{}, diagnostic
+					err := entry.Compile(envm, envp, env.Branch[ast.Macro]{})
+					if err != nil {
+						return env.Environment[ast.Macro]{}, env.Environment[pat.Pattern]{}, err
 					}
 					continue
 				}
@@ -657,6 +689,9 @@ func (self Flags) ResolveContext() ([]string, error) {
 		return nil, err
 	}
 	for _, entry := range self.context {
+		if URL.MatchString(entry) {
+			continue
+		}
 		stat, err := os.Stat(entry)
 		if err == nil {
 			mode := stat.Mode()
@@ -704,6 +739,10 @@ func parseArgs(args []string) ([]string, Flags, error) {
 		case "--context", "-c":
 			position++
 			if position < len(args) {
+				if URL.MatchString(args[position]) {
+					flags.context = append(flags.context, args[position])
+					continue
+				}
 				if filepath.IsAbs(args[position]) {
 					context := filepath.Clean(args[position])
 					flags.context = append(flags.context, context)

@@ -1,3 +1,20 @@
+# circumscribe 0.5.0
+> December 18, 2026
+
+Introduce the 'shell' standard macro
+and HTTP context files.
+
+- The '-c' flag may now accept an http(s)
+  URL, in which case the contents of the
+  URL are fetched and loaded.
+
+- The 'shell' standard macro executes
+  an arbitrary shell command.
+
+- The "sequence"-related macros were
+  removed, since they felt too niche
+  to deserve their place in the stdlib.
+
 # circumscribe 0.4.3
 > November 28, 2026
 

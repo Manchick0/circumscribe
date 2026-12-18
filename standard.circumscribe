@@ -138,43 +138,6 @@ def lt: |\u003C|
 def gt: |\u003E|
 
 #
-# us @since 0.4.0
-# ---
-# An alias for the unit separator.
-#
-# It's often desired to use the 'us'
-# in order to separate two parts of
-# a 'list', or any similar data
-# structure.
-#
-def us: |\u001F|
-pat us: |\u001F|
-
-#
-# rs @since 0.4.0
-# ---
-# An alias for the record separator.
-#
-def rs: |\u001E|
-pat rs: |\u001E|
-
-#
-# gs @since 0.4.0
-# ---
-# An alias for the group separator.
-#
-def gs: |\u001D|
-pat gs: |\u001D|
-
-#
-# fs @since 0.4.0
-# ---
-# An alias for the file separator.
-#
-def fs: |\u001C|
-pat fs: |\u001C|
-
-#
 # ord(w) @since 0.1.0
 # ---
 # Compute the Unicode codepoint of
@@ -204,20 +167,6 @@ def head(source: any) -> w + e:
     head'(source)
 
 #
-# seqhead(sequence) @since 0.4.0
-# ---
-# Returns the head of the given
-# sequence, which is the part up
-# until the first unit separator:
-#
-# seqhead(|foo<us>bar<us>baz|) = |foo|
-#
-def seqhead(sequence: any) -> (w \ us)...:
-    match |<head: (w \ us)...><us><any>| in sequence:
-        head
-    else sequence
-
-#
 # tail(source) @since 0.1.0 
 # ---
 # Returns the tail of the given
@@ -227,20 +176,6 @@ def seqhead(sequence: any) -> (w \ us)...:
 #
 def tail(source: any) -> any:
     tail'(source)
-
-#
-# seqtail(sequence) @since 0.4.0
-# ---
-# Returns the tail of the given
-# sequence, which is the part
-# after the first unit separator:
-#
-# seqtail(|foo<us>bar<us>baz|) = |bar<us>baz|
-#
-def seqtail(sequence: any) -> any:
-    match |<(w \ us)...><us><tail: any>| in sequence:
-        tail
-    else ||
 
 #
 # trim(source) @since 0.1.0
@@ -295,6 +230,27 @@ def uppercase(source: any) -> any:
 #
 def contains(source: any, snippet: any) -> boolean:
     contains'(source, snippet)
+
+#
+# shell(expression) @since 0.5.0
+#                   @impure
+# ---
+# Execute the given shell
+# expression, and return
+# the stdout.
+#
+# All trailing newlines
+# (0x0A) from the stdout
+# are removed.
+#
+# If a non-zero exit code
+# is returned, the stderr
+# is 'raised' instead.
+#
+# - Here be dragons!
+# 
+def shell(expression: any) -> any:
+    shell'(expression)
 
 #
 # read(path) @since 0.1.0
