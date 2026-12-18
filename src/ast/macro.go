@@ -366,7 +366,7 @@ func (self *Source) Infer(envm env.Environment[Macro], envp env.Environment[pat.
 // ---
 func (self *Source) Compile(envm env.Environment[Macro], envp env.Environment[pat.Pattern], branch env.Branch[Macro]) error {
 	if self.Pure == nil {
-		pattern, err := Expect(self.Body, env.Environment[Macro]{
+		envm, envp := env.Environment[Macro]{
 			Root:   envm.Root,
 			Parent: envm.Root,
 			Entries: func() env.Layer[Macro] {
@@ -383,12 +383,16 @@ func (self *Source) Compile(envm env.Environment[Macro], envp env.Environment[pa
 			Root:    envp.Root,
 			Parent:  envp.Root,
 			Entries: env.Layer[pat.Pattern]{},
-		}, env.Branch[Macro]{
+		}
+		pattern, err := Expect(self.Body, envm, envp, env.Branch[Macro]{
 			Parent: &branch,
 			Entry:  self,
 		}, self.Pattern)
 		if err == nil {
-			pure, err := self.IsPure(envm, envp, branch)
+			pure, err := self.IsPure(envm, envp, env.Branch[Macro]{
+				Parent: &branch,
+				Entry:  self,
+			})
 			if err == nil {
 				// If not annotated, use the
 				// inferred pattern.

@@ -1,3 +1,10 @@
+# circumscribe 0.5.1
+> December 18, 2026
+
+Resolve a crucial bug with an
+improper environment resolution
+on macro complication.
+
 # circumscribe 0.5.0
 > December 18, 2026
 
