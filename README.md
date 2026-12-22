@@ -58,7 +58,7 @@ sensitive type narrowing, circumscribe achieves complete type-safety at
 def greet(name: any) -> |Hello, <name>!|
 
 def who(greting: |Hello| * any * |!|):
-    match |Bonjour, <name: any>!| in greeting:
+    match |Hello, <name: any>!| in greeting:
         name
     else raise |...|
 ```
