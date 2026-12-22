@@ -55,7 +55,7 @@ sensitive type narrowing, circumscribe achieves complete type-safety at
 “compile time”:
 
 ```circumscribe
-def greet(name: any) -> |Hello, <name>!|
+def greet(name: any): |Hello, <name>!|
 
 def who(greting: |Hello| * any * |!|):
     match |Hello, <name: any>!| in greeting:
