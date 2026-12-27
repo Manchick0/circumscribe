@@ -36,7 +36,8 @@ substitute <path>      Substitute either the provided file or all circumscribed
                        [--output <path>]    mirroring the structure of the source one.
 
                        [-c <path>]          Read definitions from the given path
-                       [--context <path>]   instead of the usual '.circumscribe'.
+                       [--context <path>]   instead of the usual '.circumscribe';
+                                            May be repeated.
 
                        [-std | -awk]        Only use the standard library, do not
                        [--standard]         require '.circumscribe'.
@@ -51,6 +52,7 @@ evaluate <expression>  Evaluate the given expression, with regard to the definit
 
                        [-c <path>]         Read definitions from the given path
                        [--context <path>]  instead of the usual '.circumscribe'.
+                                           May be repeated.
 
                        [-std | -awk]        Only use the standard library, do not
                        [--standard]         require '.circumscribe'.
@@ -60,6 +62,7 @@ infer <identifier>     Infer the type the given macro, with regard to the defini
 
                        [-c <path>]         Read definitions from the given path
                        [--context <path>]  instead of the usual '.circumscribe'.
+                                           May be repeated.
 
                        [-std | -awk]        Only use the standard library, do not
                        [--standard]         require '.circumscribe'.
@@ -687,7 +690,12 @@ func substituteDir(path string, envm env.Environment[*ast.Macro], envp env.Envir
 								s10n, err := substitute(rel, string(content), envm, envp)
 								elapsed := time.Since(timestamp)
 								if err == nil {
-									normalized := fmt.Sprintf("%s.%s", submatch[1], submatch[2])
+									normalized := func() string {
+										if len(submatch) > 1 {
+											return fmt.Sprintf("%s.%s", submatch[1], submatch[2])
+										}
+										return submatch[1]
+									}()
 									if flags.report {
 										fmt.Printf("+ %s %dms\n", sgr.Escape(rel, sgr.Lemon), elapsed.Milliseconds())
 									}
@@ -720,7 +728,12 @@ func substituteDir(path string, envm env.Environment[*ast.Macro], envp env.Envir
 					if submatch != nil {
 						s10n, err := substitute(rel, string(content), envm, envp)
 						if err == nil {
-							normalized := fmt.Sprintf("%s.%s", submatch[1], submatch[2])
+							normalized := func() string {
+								if len(submatch) > 1 {
+									return fmt.Sprintf("%s.%s", submatch[1], submatch[2])
+								}
+								return submatch[1]
+							}()
 							return os.WriteFile(filepath.Join(parent, normalized), []byte(s10n), 0644)
 						}
 						return err

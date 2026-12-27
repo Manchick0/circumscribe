@@ -1,3 +1,8 @@
+# circumscribe 0.6.2
+
+Substitution of files w/o an extension
+no longer produces a trailing dot.
+
 # circumscribe 0.6.1
 > December 27, 2026
 
