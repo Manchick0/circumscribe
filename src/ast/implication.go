@@ -12,60 +12,54 @@ type Implication interface {
 	Compile() env.Layer[pat.Pattern]
 }
 
-func Refine(implication Implication, envm env.Environment[Macro], envp env.Environment[pat.Pattern]) (env.Environment[Macro], error) {
-	layer := implication.Compile()
-	buffer := env.Layer[Macro]{}
-	for name, pattern := range layer {
-		macro, ok := envm.Traverse(name)
-		if ok {
-			inferred, err := macro.Infer(envm, envp, env.Branch[Macro]{})
-			if err == nil {
-				buffer[name] = Refinement{
-					pattern:  pat.Intersection(inferred, pattern),
-					delegate: macro,
-				}
-				continue
-			}
-			return env.Environment[Macro]{}, err
+func Refine(implication Implication, envm env.Environment[*Macro], envp env.Environment[pat.Pattern]) (env.Environment[*Macro], error) {
+	buffer := env.Layer[*Macro]{}
+	for name, pattern := range implication.Compile() {
+		macro, _ := envm.Traverse(name)
+		buffer[name] = &Macro{
+			Identifier: macro.Identifier,
+			Parameters: macro.Parameters,
+			Body:       macro.Body,
+			Pattern:    pat.Intersection(macro.Pattern, pattern),
+			Impure:     macro.Impure,
 		}
-		panic("envm.Traverse(name)")
 	}
-	return env.Environment[Macro]{
+	return env.Environment[*Macro]{
 		Root:    envm.Root,
 		Parent:  &envm,
 		Entries: buffer,
 	}, nil
 }
 
-func Under(source Expression, pattern pat.Pattern, envm env.Environment[Macro], envp env.Environment[pat.Pattern], branch env.Branch[Macro]) (env.Environment[Macro], error) {
+func Under(source Expression, pattern pat.Pattern, envm env.Environment[*Macro], envp env.Environment[pat.Pattern]) (env.Environment[*Macro], error) {
 	if source, ok := source.(Call); ok {
-		constant, err := source.IsConstant(envm, envp, branch)
-		if err == nil && constant {
-			macro, ok := envm.Traverse(source.Identifier)
-			if ok {
-				inferred, err := macro.Infer(envm, envp, branch)
-				if err == nil {
-					return env.Environment[Macro]{
-						Root:   envm.Root,
-						Parent: &envm,
-						Entries: env.Layer[Macro]{
-							source.Identifier: Refinement{
-								pattern:  pat.Intersection(inferred, pattern),
-								delegate: macro,
-							},
-						},
-					}, nil
-				}
-				return env.Environment[Macro]{}, err
-			}
-			panic("envm.Traverse(name)")
+		macro, _ := envm.Traverse(source.Identifier)
+		constant := len(source.Arguments) == 0 && macro.Impure
+		if constant {
+			return env.Environment[*Macro]{
+				Root:   envm.Root,
+				Parent: &envm,
+				Entries: env.Layer[*Macro]{
+					source.Identifier: &Macro{
+						Identifier: macro.Identifier,
+						Parameters: macro.Parameters,
+						Body:       macro.Body,
+						Pattern:    pat.Intersection(macro.Pattern, pattern),
+						Impure:     macro.Impure,
+					},
+				},
+			}, nil
 		}
-		return env.Environment[Macro]{}, err
+		return env.Environment[*Macro]{
+			Root:    envm.Root,
+			Parent:  &envm,
+			Entries: env.Layer[*Macro]{},
+		}, nil
 	}
-	return env.Environment[Macro]{
+	return env.Environment[*Macro]{
 		Root:    envm.Root,
 		Parent:  &envm,
-		Entries: env.Layer[Macro]{},
+		Entries: env.Layer[*Macro]{},
 	}, nil
 }
 

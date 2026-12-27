@@ -99,12 +99,12 @@ func (self *Reader) Peek() rune {
 	return c
 }
 
-func (self *Reader) PointExcerpt() Excerpt {
+func (self *Reader) PointExcerpt() *Excerpt {
 	position := self.Position()
 	if self.CanRead() {
 		c, len := utf8.DecodeRuneInString(self.source.content[self.position:])
 		if c == '\n' || c == '\r' {
-			return Excerpt{
+			return &Excerpt{
 				source: self.source,
 				interval: [2]Position{
 					position,
@@ -116,7 +116,7 @@ func (self *Reader) PointExcerpt() Excerpt {
 				},
 			}
 		}
-		return Excerpt{
+		return &Excerpt{
 			source: self.source,
 			interval: [2]Position{
 				position,
@@ -128,7 +128,7 @@ func (self *Reader) PointExcerpt() Excerpt {
 			},
 		}
 	}
-	return Excerpt{
+	return &Excerpt{
 		source: self.source,
 		interval: [2]Position{
 			position,
@@ -146,7 +146,7 @@ func (self *Reader) ReadIdentifier() (string, error) {
 		var buffer strings.Builder
 		for self.CanRead() {
 			c := self.Peek()
-			if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '\'' || c == '_' {
+			if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '\'' || c == '_' || c == '.' {
 				buffer.WriteRune(self.Read())
 				continue
 			}
@@ -155,9 +155,15 @@ func (self *Reader) ReadIdentifier() (string, error) {
 		if buffer.Len() > 0 {
 			return buffer.String(), nil
 		}
-		return "", Diagnose("Expected an identifier", self.PointExcerpt())
+		return "", Diagnostic{
+			Message: "Expected an identifier",
+			Excerpt: self.PointExcerpt(),
+		}
 	}
-	return "", Diagnose("Expected an identifier", self.PointExcerpt())
+	return "", Diagnostic{
+		Message: "Expected an identifier",
+		Excerpt: self.PointExcerpt(),
+	}
 }
 
 func (self *Reader) ReadUnicode() (rune, error) {
@@ -176,9 +182,15 @@ func (self *Reader) ReadUnicode() (rune, error) {
 		if err == nil {
 			return rune(r), nil
 		}
-		return utf8.RuneError, Diagnose(fmt.Sprintf("Encountered an invalid Unicode literal '%s'", buffer.String()), self.Excerpt(position))
+		return utf8.RuneError, Diagnostic{
+			Message: fmt.Sprintf("Encountered an invalid Unicode literal '%s'", buffer.String()),
+			Excerpt: self.Excerpt(position),
+		}
 	}
-	return utf8.RuneError, Diagnose(fmt.Sprintf("Encountered an invalid Unicode literal '%s'", buffer.String()), self.Excerpt(position))
+	return utf8.RuneError, Diagnostic{
+		Message: fmt.Sprintf("Encountered an invalid Unicode literal '%s'", buffer.String()),
+		Excerpt: self.Excerpt(position),
+	}
 }
 
 func (self *Reader) ReadOnly(sequence string) bool {
@@ -266,8 +278,8 @@ func (self Reader) CanRead() bool {
 	return self.position < uint64(len(self.source.content))
 }
 
-func (self Reader) Excerpt(position Position) Excerpt {
-	return Excerpt{
+func (self Reader) Excerpt(position Position) *Excerpt {
+	return &Excerpt{
 		source: self.source,
 		interval: [2]Position{
 			position,
@@ -366,9 +378,9 @@ func (self Diagnostic) Error() string {
 	return fmt.Sprintf("%s\n%s %s", self.Excerpt.Render(), self.Excerpt, self.Message)
 }
 
-func (self Excerpt) Union(other Excerpt) Excerpt {
+func (self Excerpt) Union(other Excerpt) *Excerpt {
 	if self.source == other.source {
-		return Excerpt{
+		return &Excerpt{
 			source: self.source,
 			interval: [2]Position{
 				self.interval[0].min(other.interval[0]),
@@ -379,8 +391,8 @@ func (self Excerpt) Union(other Excerpt) Excerpt {
 	panic("self.source == other.source")
 }
 
-func (self Excerpt) Expand(position Position) Excerpt {
-	return Excerpt{
+func (self Excerpt) Expand(position Position) *Excerpt {
+	return &Excerpt{
 		source: self.source,
 		interval: [2]Position{
 			self.interval[0].min(position),

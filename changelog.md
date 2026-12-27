@@ -1,3 +1,51 @@
+# circumscribe 0.6.0
+> December 27, 2026
+
+Rewrite the inner architecture for
+better tail call optimization,
+improve on the standard library
+and rethink the syntax.
+
+- The 'with' expression was replaced with
+  a postfix 'where' expression, similar to
+  other functional languages. The syntax is
+  as follows:
+
+  (body) where var1: (expr1), var2: (expr2), ...
+
+- The 'default' branch in switch expressions
+  is now called 'else' to align with all
+  other expressions in the language. We propose
+  the following syntax for formatting switch
+  expressions with an 'else' clause:
+
+  switch (expr):
+      case (grammar1): (branch1) 
+      case (grammar2): (branch2)
+      case (grammar3): (branch3)
+  else (body)
+
+  With the 'else' branch being indented
+  identically to the 'switch' keyword.
+
+- Introduce the standard 'evaluate()'
+  function that evaluates the given expression
+  in the root environment.
+
+- A literal dot may now appear as part of
+  an identifier, allowing for namespacing
+  of macros and patterns.
+
+- Introduce the postfix '(expr)?' operator
+  in pattern expressions as sugar for
+  typing '(expr) + e'.
+
+- The '-c' flag no longer supports URLs:
+  The request takes too much time to
+  complete, making the usage inadequate.
+
+- Resolved some notable bugs with infer.
+
 # circumscribe 0.5.1
 > December 18, 2026
 

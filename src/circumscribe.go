@@ -3,21 +3,24 @@ package main
 import (
 	"circumscribe/ast"
 	"circumscribe/env"
+	"circumscribe/flow"
 	"circumscribe/parser"
 	"circumscribe/pat"
 	"circumscribe/sgr"
 	"circumscribe/source"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
-	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"runtime"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const USAGE = `usage: circumscribe <command> <args> [...flags]
@@ -34,8 +37,6 @@ substitute <path>      Substitute either the provided file or all circumscribed
 
                        [-c <path>]          Read definitions from the given path
                        [--context <path>]   instead of the usual '.circumscribe'.
-                                            When given a URL, fetches its contents
-                                            instead.
 
                        [-std | -awk]        Only use the standard library, do not
                        [--standard]         require '.circumscribe'.
@@ -50,8 +51,6 @@ evaluate <expression>  Evaluate the given expression, with regard to the definit
 
                        [-c <path>]         Read definitions from the given path
                        [--context <path>]  instead of the usual '.circumscribe'.
-                                           When given a URL, fetches its contents
-                                           instead.
 
                        [-std | -awk]        Only use the standard library, do not
                        [--standard]         require '.circumscribe'.
@@ -61,8 +60,6 @@ infer <identifier>     Infer the type the given macro, with regard to the defini
 
                        [-c <path>]         Read definitions from the given path
                        [--context <path>]  instead of the usual '.circumscribe'.
-                                           When given a URL, fetches its contents
-                                           instead.
 
                        [-std | -awk]        Only use the standard library, do not
                        [--standard]         require '.circumscribe'.
@@ -92,14 +89,383 @@ const STANDARD = "standard.circumscribe"
 // basename in form of <name>(.extension).
 var Circumscribed = regexp.MustCompile(`^<(.*)>(?:\.(.*))?$`)
 
-// A RegExp representing an http(s) URL.
-// Context paths that match this RegExp
-// are fetched instead.
-var URL = regexp.MustCompile(`https?://(www\.)?[-a-zA-Z0-9@:%._\+~#=]{1,256}\.[a-zA-Z0-9()]{1,6}\b([-a-zA-Z0-9()@:%_\+.~#?&//=]*)`)
-
 // The version of the circumscribe executable,
 // passed with the linker flags.
 var version string
+
+var (
+	// trim()
+	// ---
+	// Trim the leading and trailing
+	// whitespace from the given source.
+	StdTrim = &ast.Macro{
+		Identifier: "trim",
+		Parameters: []ast.Parameter{{"source", pat.StdAny}},
+		Body: ast.Native{
+			Evaluate: func(envm env.Environment[*ast.Macro], envp env.Environment[pat.Pattern], recursion int) (string, *ast.Bounce, error) {
+				source, _ := envm.Traverse("source")
+				snippet, err := source.Evaluate(*envm.Root, *envp.Root, []string{}, recursion)
+				if err == nil {
+					return strings.TrimSpace(snippet), nil, nil
+				}
+				return snippet, nil, err
+			},
+			Pattern: pat.StdAny,
+			Impure:  false,
+		},
+		Pattern: pat.StdAny,
+		Impure:  false,
+	}
+	// length()
+	// ---
+	// Compute the length of the given snippet.
+	StdLength = &ast.Macro{
+		Identifier: "length",
+		Parameters: []ast.Parameter{{"source", pat.StdAny}},
+		Body: ast.Native{
+			Evaluate: func(envm env.Environment[*ast.Macro], envp env.Environment[pat.Pattern], recursion int) (string, *ast.Bounce, error) {
+				source, _ := envm.Traverse("source")
+				snippet, err := source.Evaluate(*envm.Root, *envp.Root, []string{}, recursion)
+				if err == nil {
+					return strconv.Itoa(len(snippet)), nil, nil
+				}
+				return snippet, nil, err
+			},
+			Pattern: pat.StdNatural,
+			Impure:  false,
+		},
+		Pattern: pat.StdNatural,
+		Impure:  false,
+	}
+	// tail()
+	// ---
+	// Compute the tail of the given snippet.
+	StdTail = &ast.Macro{
+		Identifier: "tail",
+		Parameters: []ast.Parameter{{"source", pat.StdAny}},
+		Body: ast.Native{
+			Evaluate: func(envm env.Environment[*ast.Macro], envp env.Environment[pat.Pattern], recursion int) (string, *ast.Bounce, error) {
+				source, _ := envm.Traverse("source")
+				snippet, err := source.Evaluate(*envm.Root, *envp.Root, []string{}, recursion)
+				if err == nil {
+					_, len := utf8.DecodeRuneInString(snippet)
+					return snippet[len:], nil, nil
+				}
+				return snippet, nil, err
+			},
+			Pattern: pat.StdAny,
+			Impure:  false,
+		},
+		Pattern: pat.StdAny,
+		Impure:  false,
+	}
+	// head()
+	// ---
+	// Compute the head of the given snippet.
+	StdHead = &ast.Macro{
+		Identifier: "head",
+		Parameters: []ast.Parameter{{"source", pat.StdAny}},
+		Body: ast.Native{
+			Evaluate: func(envm env.Environment[*ast.Macro], envp env.Environment[pat.Pattern], recursion int) (string, *ast.Bounce, error) {
+				source, _ := envm.Traverse("source")
+				snippet, err := source.Evaluate(*envm.Root, *envp.Root, []string{}, recursion)
+				if err == nil {
+					_, len := utf8.DecodeRuneInString(snippet)
+					return snippet[:len], nil, nil
+				}
+				return snippet, nil, err
+			},
+			Pattern: pat.Sum(pat.StdW, pat.StdE),
+			Impure:  false,
+		},
+		Pattern: pat.Sum(pat.StdW, pat.StdE),
+		Impure:  false,
+	}
+	// env()
+	// ---
+	// Return the provided environment variable.
+	StdEnv = &ast.Macro{
+		Identifier: "env",
+		Parameters: []ast.Parameter{{"name", pat.StdAny}},
+		Body: ast.Native{
+			Evaluate: func(envm env.Environment[*ast.Macro], envp env.Environment[pat.Pattern], recursion int) (string, *ast.Bounce, error) {
+				name, _ := envm.Traverse("name")
+				snippet, err := name.Evaluate(*envm.Root, *envp.Root, []string{}, recursion)
+				if err == nil {
+					return os.Getenv(snippet), nil, nil
+				}
+				return snippet, nil, err
+			},
+			Pattern: pat.StdAny,
+			Impure:  true,
+		},
+		Pattern: pat.StdAny,
+		Impure:  true,
+	}
+	// read()
+	// ---
+	// Read the contents of the provided path,
+	// resolved against the current working
+	// directory, unless absolute.
+	StdRead = &ast.Macro{
+		Identifier: "read",
+		Parameters: []ast.Parameter{{"path", pat.StdAny}},
+		Body: ast.Native{
+			Evaluate: func(envm env.Environment[*ast.Macro], envp env.Environment[pat.Pattern], recursion int) (string, *ast.Bounce, error) {
+				path, _ := envm.Traverse("path")
+				snippet, err := path.Evaluate(*envm.Root, *envp.Root, []string{}, recursion)
+				if err == nil {
+					path, err := func() (string, error) {
+						cwd, err := os.Getwd()
+						if err == nil {
+							if filepath.IsAbs(snippet) {
+								return filepath.Clean(snippet), nil
+							}
+							return filepath.Join(cwd, snippet), nil
+						}
+						return "", err
+					}()
+					if err == nil {
+						content, err := os.ReadFile(path)
+						return string(content), nil, err
+					}
+					return "", nil, err
+				}
+				return snippet, nil, err
+			},
+			Pattern: pat.StdAny,
+			Impure:  true,
+		},
+		Pattern: pat.StdAny,
+		Impure:  true,
+	}
+	// shell()
+	// ---
+	// Execute the given shell
+	// command. Here be dragons!
+	//
+	// - I sincerely hope this
+	// works on the niche gaming
+	// OS too.
+	StdShell = &ast.Macro{
+		Identifier: "read",
+		Parameters: []ast.Parameter{{"expression", pat.StdAny}},
+		Body: ast.Native{
+			Evaluate: func(envm env.Environment[*ast.Macro], envp env.Environment[pat.Pattern], recursion int) (string, *ast.Bounce, error) {
+				expression, _ := envm.Traverse("expression")
+				snippet, err := expression.Evaluate(*envm.Root, *envp.Root, []string{}, recursion)
+				if err == nil {
+					var stdout, stderr strings.Builder
+					cmd := func() *exec.Cmd {
+						if runtime.GOOS == "windows" {
+							return exec.Command("cmd", "/C", snippet)
+						}
+						return exec.Command("sh", "-c", snippet)
+					}()
+					cmd.Stdout = &stdout
+					cmd.Stderr = &stderr
+					err := cmd.Run()
+					if err != nil {
+						// On a non-zero exit code,
+						// return the captured stderr
+						// as the error.
+						if _, ok := errors.AsType[*exec.ExitError](err); ok {
+							return "", nil, errors.New(stderr.String())
+						}
+						return "", nil, err
+					}
+					return strings.TrimRight(stdout.String(), "\x0A"), nil, nil
+				}
+				return snippet, nil, err
+			},
+			Pattern: pat.StdAny,
+			Impure:  true,
+		},
+		Pattern: pat.StdAny,
+		Impure:  true,
+	}
+	// lowercase()
+	// ---
+	// Convert the given source to
+	// the lowercase equivalent.
+	StdEval = &ast.Macro{
+		Identifier: "eval",
+		Parameters: []ast.Parameter{{"expression", pat.StdAny}},
+		Body: ast.Native{
+			Evaluate: func(envm env.Environment[*ast.Macro], envp env.Environment[pat.Pattern], recursion int) (string, *ast.Bounce, error) {
+				expression, _ := envm.Traverse("expression")
+				snippet, err := expression.Evaluate(*envm.Root, *envp.Root, []string{}, recursion)
+				if err == nil {
+					reader := source.NewReader("eval", snippet)
+					expression, err := parser.ReadExpression(&reader, parser.PrecAll, false)
+					if err == nil {
+						_, err := ast.Compile(expression, *envm.Root, *envp.Root)
+						if err == nil {
+							return ast.Evaluate(expression, *envm.Root, *envp.Root, recursion)
+						}
+						return "", nil, err
+					}
+					return "", nil, err
+				}
+				return snippet, nil, err
+			},
+			Pattern: pat.StdAny,
+			Impure:  true,
+		},
+		Pattern: pat.StdAny,
+		Impure:  true,
+	}
+	// ord()
+	// ---
+	// Compute the ordinal of the given character.
+	StdOrd = &ast.Macro{
+		Identifier: "ord",
+		Parameters: []ast.Parameter{{"w", pat.StdW}},
+		Body: ast.Native{
+			Evaluate: func(envm env.Environment[*ast.Macro], envp env.Environment[pat.Pattern], recursion int) (string, *ast.Bounce, error) {
+				w, _ := envm.Traverse("w")
+				snippet, err := w.Evaluate(*envm.Root, *envp.Root, []string{}, recursion)
+				if err == nil {
+					r, _ := utf8.DecodeRuneInString(snippet)
+					return strconv.Itoa(int(r)), nil, nil
+				}
+				return snippet, nil, err
+			},
+			Pattern: pat.StdNatural,
+			Impure:  false,
+		},
+		Pattern: pat.StdNatural,
+		Impure:  false,
+	}
+	// chr()
+	// ---
+	// Compute the character for the given ordinal.
+	StdChr = &ast.Macro{
+		Identifier: "chr",
+		Parameters: []ast.Parameter{{"ord", pat.StdNatural}},
+		Body: ast.Native{
+			Evaluate: func(envm env.Environment[*ast.Macro], envp env.Environment[pat.Pattern], recursion int) (string, *ast.Bounce, error) {
+				ord, _ := envm.Traverse("ord")
+				snippet, err := ord.Evaluate(*envm.Root, *envp.Root, []string{}, recursion)
+				if err == nil {
+					ord, err := strconv.ParseInt(snippet, 10, 32)
+					if err == nil && ord <= 0x10FFFF {
+						return string(rune(ord)), nil, nil
+					}
+					return "", nil, fmt.Errorf("Ordinal '%s' is not within the Unicode range", snippet)
+				}
+				return snippet, nil, err
+			},
+			Pattern: pat.StdW,
+			Impure:  false,
+		},
+		Pattern: pat.StdW,
+		Impure:  false,
+	}
+	// reverse()
+	// ---
+	// Reverse the given snippet.
+	StdReverse = &ast.Macro{
+		Identifier: "reverse",
+		Parameters: []ast.Parameter{{"source", pat.StdAny}},
+		Body: ast.Native{
+			Evaluate: func(envm env.Environment[*ast.Macro], envp env.Environment[pat.Pattern], recursion int) (string, *ast.Bounce, error) {
+				source, _ := envm.Traverse("source")
+				snippet, err := source.Evaluate(*envm.Root, *envp.Root, []string{}, recursion)
+				if err == nil {
+					var buffer strings.Builder
+					var source = snippet
+					for len(source) > 0 {
+						c, l := utf8.DecodeLastRuneInString(source)
+						source = source[:len(source)-l]
+						buffer.WriteRune(c)
+					}
+					return buffer.String(), nil, nil
+				}
+				return snippet, nil, err
+			},
+			Pattern: pat.StdAny,
+			Impure:  false,
+		},
+		Pattern: pat.StdAny,
+		Impure:  false,
+	}
+	// contains()
+	// ---
+	// Determine whether the given
+	// source contains the given
+	// snippet.
+	StdContains = &ast.Macro{
+		Identifier: "contains",
+		Parameters: []ast.Parameter{{"haystack", pat.StdAny}, {"needle", pat.StdAny}},
+		Body: ast.Native{
+			Evaluate: func(envm env.Environment[*ast.Macro], envp env.Environment[pat.Pattern], recursion int) (string, *ast.Bounce, error) {
+				haystack, _ := envm.Traverse("haystack")
+				needle, _ := envm.Traverse("needle")
+				source, err := haystack.Evaluate(*envm.Root, *envp.Root, []string{}, recursion)
+				if err == nil {
+					needle, err := needle.Evaluate(*envm.Root, *envp.Root, []string{}, recursion)
+					if err == nil {
+						if strings.Contains(source, needle) {
+							return "true", nil, nil
+						}
+						return "false", nil, nil
+					}
+					return needle, nil, err
+				}
+				return source, nil, err
+			},
+			Pattern: pat.StdBoolean,
+			Impure:  false,
+		},
+		Pattern: pat.StdBoolean,
+		Impure:  false,
+	}
+	// uppercase()
+	// ---
+	// Convert the given source to
+	// the uppercase equivalent.
+	StdUppercase = &ast.Macro{
+		Identifier: "uppercase",
+		Parameters: []ast.Parameter{{"source", pat.StdAny}},
+		Body: ast.Native{
+			Evaluate: func(envm env.Environment[*ast.Macro], envp env.Environment[pat.Pattern], recursion int) (string, *ast.Bounce, error) {
+				source, _ := envm.Traverse("source")
+				snippet, err := source.Evaluate(*envm.Root, *envp.Root, []string{}, recursion)
+				if err == nil {
+					return strings.ToUpper(snippet), nil, nil
+				}
+				return snippet, nil, err
+			},
+			Pattern: pat.StdAny,
+			Impure:  false,
+		},
+		Pattern: pat.StdAny,
+		Impure:  false,
+	}
+	// lowercase()
+	// ---
+	// Convert the given source to
+	// the lowercase equivalent.
+	StdLowercase = &ast.Macro{
+		Identifier: "lowercase",
+		Parameters: []ast.Parameter{{"source", pat.StdAny}},
+		Body: ast.Native{
+			Evaluate: func(envm env.Environment[*ast.Macro], envp env.Environment[pat.Pattern], recursion int) (string, *ast.Bounce, error) {
+				source, _ := envm.Traverse("source")
+				snippet, err := source.Evaluate(*envm.Root, *envp.Root, []string{}, recursion)
+				if err == nil {
+					return strings.ToLower(snippet), nil, nil
+				}
+				return snippet, nil, err
+			},
+			Pattern: pat.StdAny,
+			Impure:  false,
+		},
+		Pattern: pat.StdAny,
+		Impure:  false,
+	}
+)
 
 func main() {
 	options, flags, err := parseArgs(os.Args[1:])
@@ -154,9 +520,9 @@ func main() {
 					envm, envp, err := initEnvironment(flags)
 					if err == nil {
 						reader := source.NewReader("evaluate", options[1])
-						expression, err := parser.ReadExpression(&reader, parser.All, false)
+						expression, err := parser.ReadExpression(&reader, parser.PrecAll, false)
 						if err == nil {
-							_, diagnostic := ast.Compile(expression, envm, envp, env.Branch[ast.Macro]{})
+							_, diagnostic := ast.Compile(expression, envm, envp)
 							if diagnostic == nil {
 								snippet, _, err := ast.Evaluate(expression, envm, envp, 0)
 								if err == nil {
@@ -180,7 +546,7 @@ func main() {
 			}
 			if options[0] == "infer" {
 				if len(options) > 1 {
-					envm, envp, err := initEnvironment(flags)
+					envm, _, err := initEnvironment(flags)
 					if err == nil {
 						reader := source.NewReader("infer", options[1])
 						position := reader.Position()
@@ -188,38 +554,31 @@ func main() {
 						if err == nil {
 							macro, ok := envm.Traverse(identifier)
 							if ok {
-								pattern, err := macro.Infer(envm, envp, env.Branch[ast.Macro]{})
-								if err == nil {
-									pure, err := macro.IsPure(envm, envp, env.Branch[ast.Macro]{})
-									if err == nil {
-										var buffer strings.Builder
-										fmt.Fprint(&buffer, func() string {
-											if pure {
-												return sgr.Escape(identifier, sgr.Lemon)
-											}
-											return sgr.Escape(identifier, sgr.Cranberry)
-										}())
-										fmt.Fprint(&buffer, " :: ")
-										fmt.Fprint(&buffer, "(")
-										for n, parameter := range macro.Parameters() {
-											if n > 0 {
-												fmt.Fprint(&buffer, ", ")
-											}
-											fmt.Fprintf(&buffer, "%s", parameter.Pattern.Pretty(true, pat.PrecAll))
-										}
-										fmt.Fprint(&buffer, ")")
-										fmt.Fprint(&buffer, " -> ")
-										fmt.Fprintf(&buffer, "%s", pattern.Pretty(true, pat.PrecAll))
-										fmt.Println(buffer.String())
-										os.Exit(0)
+								var buffer strings.Builder
+								fmt.Fprint(&buffer, func() string {
+									if macro.Impure {
+										return sgr.Escape(identifier, sgr.Cranberry)
 									}
-									fmt.Fprintln(os.Stderr, err)
-									os.Exit(1)
+									return sgr.Escape(identifier, sgr.Lemon)
+								}())
+								fmt.Fprint(&buffer, " :: ")
+								fmt.Fprint(&buffer, "(")
+								for n, parameter := range macro.Parameters {
+									if n > 0 {
+										fmt.Fprint(&buffer, ", ")
+									}
+									fmt.Fprintf(&buffer, "%s", parameter.Pattern.Pretty(true, pat.PrecAll))
 								}
-								fmt.Fprintln(os.Stderr, err)
-								os.Exit(1)
+								fmt.Fprint(&buffer, ")")
+								fmt.Fprint(&buffer, " -> ")
+								fmt.Fprintf(&buffer, "%s", macro.Pattern.Pretty(true, pat.PrecAll))
+								fmt.Println(buffer.String())
+								os.Exit(0)
 							}
-							fmt.Fprintln(os.Stderr, source.Diagnose(fmt.Sprintf("Could not resolve identifier '%s'", identifier), reader.Excerpt(position)))
+							fmt.Fprintln(os.Stderr, source.Diagnostic{
+								Message: fmt.Sprintf("Could not resolve identifier '%s'", identifier),
+								Excerpt: reader.Excerpt(position),
+							})
 							os.Exit(1)
 						}
 						fmt.Fprintln(os.Stderr, err)
@@ -277,7 +636,7 @@ func main() {
 // If neither [-o <path>] nor [--output <path>] were provided
 // as CLI flags, the substitution is printed to the stdout.
 // Otherwise, it is written to the provided path.
-func substituteFile(path string, envm env.Environment[ast.Macro], envp env.Environment[pat.Pattern], flags Flags) error {
+func substituteFile(path string, envm env.Environment[*ast.Macro], envp env.Environment[pat.Pattern], flags Flags) error {
 	cwd, err := os.Getwd()
 	if err == nil {
 		// The name used for the reader
@@ -307,7 +666,7 @@ func substituteFile(path string, envm env.Environment[ast.Macro], envp env.Envir
 	return err
 }
 
-func substituteDir(path string, envm env.Environment[ast.Macro], envp env.Environment[pat.Pattern], flags Flags) error {
+func substituteDir(path string, envm env.Environment[*ast.Macro], envp env.Environment[pat.Pattern], flags Flags) error {
 	return filepath.WalkDir(path, func(child string, dirent fs.DirEntry, err error) error {
 		mode := dirent.Type()
 		if mode.IsRegular() {
@@ -376,16 +735,19 @@ func substituteDir(path string, envm env.Environment[ast.Macro], envp env.Enviro
 	})
 }
 
-// Subsitute the given content in the given environment.
+// Subsitute the given content
+// in the given environment.
 // ---
-// The 'name' parameter is the name under which a
-// 'source.Reader' is created, and should represent
-// the name of the file being substituted.
+// The 'name' ast.Parameter is
+// the name under which a 'source.Reader'
+// is created, and should be the
+// name of the file being substituted.
 //
-// For better user experience, it is desired to always
-// provide a path _relative to the cwd_ as the name
-// argument.
-func substitute(name string, content string, envm env.Environment[ast.Macro], envp env.Environment[pat.Pattern]) (string, error) {
+// For better user experience,
+// it is desired to always provide
+// a path relative to the cwd
+// as the name argument.
+func substitute(name string, content string, envm env.Environment[*ast.Macro], envp env.Environment[pat.Pattern]) (string, error) {
 	var reader source.Reader = source.NewReader(name, content)
 	var buffer strings.Builder
 	for reader.CanRead() {
@@ -401,9 +763,9 @@ func substitute(name string, content string, envm env.Environment[ast.Macro], en
 				}
 				continue
 			}
-			body, diagnostic := parser.ReadExpression(&reader, parser.All, true)
+			body, diagnostic := parser.ReadExpression(&reader, parser.PrecAll, true)
 			if diagnostic == nil {
-				_, diagnostic := ast.Compile(body, envm, envp, env.Branch[ast.Macro]{})
+				_, diagnostic := ast.Compile(body, envm, envp)
 				if diagnostic == nil {
 					snippet, _, diagnostic := ast.Evaluate(body, envm, envp, 0)
 					if diagnostic == nil {
@@ -411,7 +773,10 @@ func substitute(name string, content string, envm env.Environment[ast.Macro], en
 						if reader.ReadSyntax(">") {
 							continue
 						}
-						return buffer.String(), source.Diagnose("Expected '>'", reader.PointExcerpt())
+						return buffer.String(), source.Diagnostic{
+							Message: "Expected '>'",
+							Excerpt: reader.PointExcerpt(),
+						}
 					}
 					return buffer.String(), diagnostic
 				}
@@ -427,7 +792,7 @@ func substitute(name string, content string, envm env.Environment[ast.Macro], en
 // Initialize the circumscribe environment
 // from the appropriate context.
 // ---
-func initEnvironment(flags Flags) (env.Environment[ast.Macro], env.Environment[pat.Pattern], error) {
+func initEnvironment(flags Flags) (env.Environment[*ast.Macro], env.Environment[pat.Pattern], error) {
 	stdm, stdp, err := stdlib()
 	if flags.standard {
 		return stdm, stdp, err
@@ -437,10 +802,10 @@ func initEnvironment(flags Flags) (env.Environment[ast.Macro], env.Environment[p
 		if err == nil {
 			context, err := flags.ResolveContext()
 			if err == nil {
-				envm, envp := env.Environment[ast.Macro]{
+				envm, envp := env.Environment[*ast.Macro]{
 					Root:    nil,
 					Parent:  &stdm,
-					Entries: env.Layer[ast.Macro]{},
+					Entries: env.Layer[*ast.Macro]{},
 				}, env.Environment[pat.Pattern]{
 					Root:    nil,
 					Parent:  &stdp,
@@ -449,27 +814,9 @@ func initEnvironment(flags Flags) (env.Environment[ast.Macro], env.Environment[p
 				// Self-hosting the userspace
 				envm.Root, envp.Root = &envm, &envp
 				for _, ctx := range context {
-					content, err := func() ([]byte, error) {
-						if URL.MatchString(ctx) {
-							response, err := http.Get(ctx)
-							if err == nil {
-								defer response.Body.Close()
-								if response.StatusCode >= 200 && response.StatusCode < 300 {
-									return io.ReadAll(response.Body)
-								}
-								return nil, fmt.Errorf("Could not fetch from '%s'", ctx)
-							}
-							return nil, err
-						}
-						return os.ReadFile(ctx)
-					}()
+					content, err := os.ReadFile(ctx)
 					if err == nil {
-						name, err := func() (string, error) {
-							if URL.MatchString(ctx) {
-								return ctx, nil
-							}
-							return filepath.Rel(cwd, ctx)
-						}()
+						name, err := filepath.Rel(cwd, ctx)
 						if err == nil {
 							reader := source.NewReader(name, string(content))
 							for {
@@ -478,18 +825,24 @@ func initEnvironment(flags Flags) (env.Environment[ast.Macro], env.Environment[p
 									if entry != nil {
 										if entry, ok := entry.(parser.Macro); ok {
 											if _, ok := envm.Entries[entry.Identifier]; ok {
-												return env.Environment[ast.Macro]{},
+												return env.Environment[*ast.Macro]{},
 													env.Environment[pat.Pattern]{},
-													source.Diagnose(fmt.Sprintf("Duplicate declaration of '%s'", entry.Identifier), entry.Excerpt)
+													source.Diagnostic{
+														Message: fmt.Sprintf("Duplicate declaration of '%s'", entry.Identifier),
+														Excerpt: entry.Excerpt,
+													}
 											}
 											envm.Entries[entry.Identifier] = entry.Macro
 											continue
 										}
 										if entry, ok := entry.(parser.Pattern); ok {
 											if _, ok := envp.Entries[entry.Identifier]; ok {
-												return env.Environment[ast.Macro]{},
+												return env.Environment[*ast.Macro]{},
 													env.Environment[pat.Pattern]{},
-													source.Diagnose(fmt.Sprintf("Duplicate declaration of '%s'", entry.Identifier), entry.Excerpt)
+													source.Diagnostic{
+														Message: fmt.Sprintf("Duplicate declaration of '%s'", entry.Identifier),
+														Excerpt: entry.Excerpt,
+													}
 											}
 											envp.Entries[entry.Identifier] = entry.Pattern
 											continue
@@ -498,68 +851,71 @@ func initEnvironment(flags Flags) (env.Environment[ast.Macro], env.Environment[p
 									}
 									break
 								}
-								return env.Environment[ast.Macro]{}, env.Environment[pat.Pattern]{}, err
+								return env.Environment[*ast.Macro]{}, env.Environment[pat.Pattern]{}, err
 							}
 							continue
 						}
-						return env.Environment[ast.Macro]{}, env.Environment[pat.Pattern]{}, err
+						return env.Environment[*ast.Macro]{}, env.Environment[pat.Pattern]{}, err
 					}
-					return env.Environment[ast.Macro]{}, env.Environment[pat.Pattern]{}, err
-				}
-				for _, entry := range envm.Entries {
-					if entry, ok := entry.(*ast.Source); ok {
-						diagnostic := entry.Compile(envm, envp, env.Branch[ast.Macro]{})
-						if diagnostic != nil {
-							return env.Environment[ast.Macro]{}, env.Environment[pat.Pattern]{}, diagnostic
-						}
-						continue
-					}
-					panic(reflect.TypeOf(entry))
+					return env.Environment[*ast.Macro]{}, env.Environment[pat.Pattern]{}, err
 				}
 				for _, entry := range envp.Entries {
 					_, err := entry.Compile(envp, env.Branch[pat.Pattern]{})
 					if err != nil {
-						return env.Environment[ast.Macro]{}, env.Environment[pat.Pattern]{}, err
+						return env.Environment[*ast.Macro]{}, env.Environment[pat.Pattern]{}, err
 					}
 				}
-				return envm, envp, nil
+				graph, err := flow.Graph(envm)
+				if err == nil {
+					sccs := flow.Tarjan(graph)
+					for _, scc := range sccs {
+						err := flow.Compile(scc, envm, envp)
+						if err == nil {
+							continue
+						}
+						return env.Environment[*ast.Macro]{}, env.Environment[pat.Pattern]{}, err
+					}
+					return envm, envp, nil
+				}
+				return env.Environment[*ast.Macro]{}, env.Environment[pat.Pattern]{}, err
 			}
-			return env.Environment[ast.Macro]{}, env.Environment[pat.Pattern]{}, err
+			return env.Environment[*ast.Macro]{}, env.Environment[pat.Pattern]{}, err
 		}
-		return env.Environment[ast.Macro]{}, env.Environment[pat.Pattern]{}, err
+		return env.Environment[*ast.Macro]{}, env.Environment[pat.Pattern]{}, err
 	}
-	return env.Environment[ast.Macro]{}, env.Environment[pat.Pattern]{}, err
+	return env.Environment[*ast.Macro]{}, env.Environment[pat.Pattern]{}, err
 }
 
-func stdlib() (env.Environment[ast.Macro], env.Environment[pat.Pattern], error) {
+func stdlib() (env.Environment[*ast.Macro], env.Environment[pat.Pattern], error) {
 	root, err := root()
 	if err == nil {
 		content, err := os.ReadFile(filepath.Join(root, STANDARD))
 		if err == nil {
 			reader := source.NewReader(STANDARD, string(content))
-			envm, envp := env.Environment[ast.Macro]{
+			envm, envp := env.Environment[*ast.Macro]{
 				Root: nil,
-				Parent: &env.Environment[ast.Macro]{
+				Parent: &env.Environment[*ast.Macro]{
 					Root:   nil,
 					Parent: nil,
 					// Intrinsic
-					Entries: env.Layer[ast.Macro]{
-						"contains'":  ast.StdContains,
-						"uppercase'": ast.StdUppercase,
-						"lowercase'": ast.StdLowercase,
-						"reverse'":   ast.StdReverse,
-						"length'":    ast.StdLength,
-						"shell'":     ast.StdShell,
-						"head'":      ast.StdHead,
-						"tail'":      ast.StdTail,
-						"trim'":      ast.StdTrim,
-						"read'":      ast.StdRead,
-						"env'":       ast.StdEnv,
-						"chr'":       ast.StdChr,
-						"ord'":       ast.StdOrd,
+					Entries: env.Layer[*ast.Macro]{
+						"contains'":  StdContains,
+						"uppercase'": StdUppercase,
+						"lowercase'": StdLowercase,
+						"reverse'":   StdReverse,
+						"length'":    StdLength,
+						"shell'":     StdShell,
+						"evaluate'":  StdEval,
+						"head'":      StdHead,
+						"tail'":      StdTail,
+						"trim'":      StdTrim,
+						"read'":      StdRead,
+						"env'":       StdEnv,
+						"chr'":       StdChr,
+						"ord'":       StdOrd,
 					},
 				},
-				Entries: env.Layer[ast.Macro]{},
+				Entries: env.Layer[*ast.Macro]{},
 			}, env.Environment[pat.Pattern]{
 				Root:    nil,
 				Parent:  nil,
@@ -570,23 +926,29 @@ func stdlib() (env.Environment[ast.Macro], env.Environment[pat.Pattern], error) 
 			for {
 				entry, err := parser.ReadEntry(&reader)
 				if err != nil {
-					return env.Environment[ast.Macro]{}, env.Environment[pat.Pattern]{}, err
+					return env.Environment[*ast.Macro]{}, env.Environment[pat.Pattern]{}, err
 				}
 				if entry != nil {
 					if entry, ok := entry.(parser.Macro); ok {
 						if _, ok := envm.Entries[entry.Identifier]; ok {
-							return env.Environment[ast.Macro]{},
+							return env.Environment[*ast.Macro]{},
 								env.Environment[pat.Pattern]{},
-								source.Diagnose(fmt.Sprintf("Duplicate declaration of '%s'", entry.Identifier), entry.Excerpt)
+								source.Diagnostic{
+									Message: fmt.Sprintf("Duplicate declaration of '%s'", entry.Identifier),
+									Excerpt: entry.Excerpt,
+								}
 						}
 						envm.Entries[entry.Identifier] = entry.Macro
 						continue
 					}
 					if entry, ok := entry.(parser.Pattern); ok {
 						if _, ok := envp.Entries[entry.Identifier]; ok {
-							return env.Environment[ast.Macro]{},
+							return env.Environment[*ast.Macro]{},
 								env.Environment[pat.Pattern]{},
-								source.Diagnose(fmt.Sprintf("Duplicate declaration of '%s'", entry.Identifier), entry.Excerpt)
+								source.Diagnostic{
+									Message: fmt.Sprintf("Duplicate declaration of '%s'", entry.Identifier),
+									Excerpt: entry.Excerpt,
+								}
 						}
 						envp.Entries[entry.Identifier] = entry.Pattern
 						continue
@@ -595,27 +957,18 @@ func stdlib() (env.Environment[ast.Macro], env.Environment[pat.Pattern], error) 
 				}
 				break
 			}
-			for _, entry := range envm.Entries {
-				if entry, ok := entry.(*ast.Source); ok {
-					err := entry.Compile(envm, envp, env.Branch[ast.Macro]{})
-					if err != nil {
-						return env.Environment[ast.Macro]{}, env.Environment[pat.Pattern]{}, err
-					}
-					continue
-				}
-				panic(reflect.TypeOf(entry))
-			}
 			for _, entry := range envp.Entries {
 				_, err := entry.Compile(envp, env.Branch[pat.Pattern]{})
 				if err != nil {
-					return env.Environment[ast.Macro]{}, env.Environment[pat.Pattern]{}, err
+					return env.Environment[*ast.Macro]{}, env.Environment[pat.Pattern]{}, err
 				}
 			}
+
 			return envm, envp, nil
 		}
-		return env.Environment[ast.Macro]{}, env.Environment[pat.Pattern]{}, err
+		return env.Environment[*ast.Macro]{}, env.Environment[pat.Pattern]{}, err
 	}
-	return env.Environment[ast.Macro]{}, env.Environment[pat.Pattern]{}, err
+	return env.Environment[*ast.Macro]{}, env.Environment[pat.Pattern]{}, err
 }
 
 func root() (string, error) {
@@ -654,7 +1007,7 @@ type Flags struct {
 }
 
 // Compute the context file, containing
-// the macro definitions.
+// the ast.Macro definitions.
 // ---
 // If a context was specified through [--context <path>]
 // or [-c <path>], it is used as long as the file exists
@@ -689,9 +1042,6 @@ func (self Flags) ResolveContext() ([]string, error) {
 		return nil, err
 	}
 	for _, entry := range self.context {
-		if URL.MatchString(entry) {
-			continue
-		}
 		stat, err := os.Stat(entry)
 		if err == nil {
 			mode := stat.Mode()
@@ -739,10 +1089,6 @@ func parseArgs(args []string) ([]string, Flags, error) {
 		case "--context", "-c":
 			position++
 			if position < len(args) {
-				if URL.MatchString(args[position]) {
-					flags.context = append(flags.context, args[position])
-					continue
-				}
 				if filepath.IsAbs(args[position]) {
 					context := filepath.Clean(args[position])
 					flags.context = append(flags.context, context)

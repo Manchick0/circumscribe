@@ -9,21 +9,21 @@ import (
 
 type Definition interface {
 	Name() string
-	Origin() source.Excerpt
+	Origin() *source.Excerpt
 	def()
 }
 
 type Macro struct {
 	Identifier string
-	Macro      ast.Macro
-	Excerpt    source.Excerpt
+	Macro      *ast.Macro
+	Excerpt    *source.Excerpt
 }
 
 func (self Macro) Name() string {
 	return self.Identifier
 }
 
-func (self Macro) Origin() source.Excerpt {
+func (self Macro) Origin() *source.Excerpt {
 	return self.Excerpt
 }
 
@@ -32,40 +32,44 @@ func (self Macro) def() {}
 type Pattern struct {
 	Identifier string
 	Pattern    pat.Pattern
-	Excerpt    source.Excerpt
+	Excerpt    *source.Excerpt
 }
 
 func (self Pattern) Name() string {
 	return self.Identifier
 }
 
-func (self Pattern) Origin() source.Excerpt {
+func (self Pattern) Origin() *source.Excerpt {
 	return self.Excerpt
 }
 
 func (self Pattern) def() {}
 
 const (
-	Postfix = iota
+	PrecNone = iota
 	PrecMul
 	PrecAdd
 	PrecRel
 	PrecComp
 	PrecAnd
 	PrecOr
-	All
+	PrecWhere
+	PrecAll
 )
 
 func ReadExpression(reader *source.Reader, precedence int, escape bool) (ast.Expression, error) {
 	if reader.SkipWhitespace() {
 		position := reader.Position()
 		if reader.ReadOnly("(") {
-			expression, err := ReadExpression(reader, All, false)
+			expression, err := ReadExpression(reader, PrecAll, false)
 			if err == nil {
 				if reader.ReadOnly(")") {
 					return ReadTrailing(reader, expression, precedence, escape)
 				}
-				return nil, source.Diagnose("Expected ')'", reader.PointExcerpt())
+				return nil, source.Diagnostic{
+					Message: "Expected ')'",
+					Excerpt: reader.PointExcerpt(),
+				}
 			}
 			return nil, err
 		}
@@ -73,15 +77,15 @@ func ReadExpression(reader *source.Reader, precedence int, escape bool) (ast.Exp
 			grammar, diagnostic := pat.ReadGrammar(reader)
 			if diagnostic == nil {
 				if reader.ReadWord("in") {
-					src, diagnostic := ReadExpression(reader, All, false)
+					src, diagnostic := ReadExpression(reader, PrecAll, escape)
 					if diagnostic == nil {
 						if reader.ReadSyntax(":") {
-							body, diagnostic := ReadExpression(reader, All, false)
+							body, diagnostic := ReadExpression(reader, PrecAll, escape)
 							if diagnostic == nil {
 								if reader.ReadWord("else") {
-									other, diagnostic := ReadExpression(reader, precedence, escape)
+									other, diagnostic := ReadExpression(reader, PrecOr, escape)
 									if diagnostic == nil {
-										return ast.Switch{
+										return ReadTrailing(reader, ast.Switch{
 											Source: src,
 											Branches: []ast.Case{
 												{
@@ -91,24 +95,33 @@ func ReadExpression(reader *source.Reader, precedence int, escape bool) (ast.Exp
 											},
 											Otherwise: other,
 											Excerpt:   other.Origin().Expand(position),
-										}, nil
+										}, precedence, escape)
 									}
 									return nil, diagnostic
 								}
-								return nil, source.Diagnose("Expected 'else'", reader.PointExcerpt())
+								return nil, source.Diagnostic{
+									Message: "Expected 'else'",
+									Excerpt: reader.PointExcerpt(),
+								}
 							}
 							return nil, diagnostic
 						}
-						return nil, source.Diagnose("Expected ':'", reader.PointExcerpt())
+						return nil, source.Diagnostic{
+							Message: "Expected ':'",
+							Excerpt: reader.PointExcerpt(),
+						}
 					}
 					return nil, diagnostic
 				}
-				return nil, source.Diagnose("Expected 'in'", reader.PointExcerpt())
+				return nil, source.Diagnostic{
+					Message: "Expected 'in'",
+					Excerpt: reader.PointExcerpt(),
+				}
 			}
 			return nil, diagnostic
 		}
 		if reader.ReadWord("switch") {
-			src, err := ReadExpression(reader, All, false)
+			src, err := ReadExpression(reader, PrecAll, escape)
 			if err == nil {
 				if reader.ReadSyntax(":") {
 					buffer := []ast.Case{}
@@ -117,21 +130,21 @@ func ReadExpression(reader *source.Reader, precedence int, escape bool) (ast.Exp
 							grammar, err := pat.ReadGrammar(reader)
 							if err == nil {
 								if reader.ReadSyntax(":") {
-									body, err := ReadExpression(reader, All, false)
+									body, err := ReadExpression(reader, PrecAll, escape)
 									if err == nil {
 										buffer = append(buffer, ast.Case{
 											Grammar: grammar,
 											Body:    body,
 										})
-										if reader.ReadSyntax("default") {
-											otherwise, err := ReadExpression(reader, precedence, escape)
+										if reader.ReadSyntax("else") {
+											otherwise, err := ReadExpression(reader, PrecOr, escape)
 											if err == nil {
-												return ast.Switch{
+												return ReadTrailing(reader, ast.Switch{
 													Source:    src,
 													Branches:  buffer,
 													Otherwise: otherwise,
 													Excerpt:   otherwise.Origin().Expand(position),
-												}, nil
+												}, precedence, escape)
 											}
 											return nil, err
 										}
@@ -139,83 +152,74 @@ func ReadExpression(reader *source.Reader, precedence int, escape bool) (ast.Exp
 									}
 									return nil, err
 								}
-								return nil, source.Diagnose("Expected ':'", reader.PointExcerpt())
+								return nil, source.Diagnostic{
+									Message: "Expected ':'",
+									Excerpt: reader.PointExcerpt(),
+								}
 							}
 							return nil, err
 						}
-						return nil, source.Diagnose("Expected 'case'", reader.PointExcerpt())
+						return nil, source.Diagnostic{
+							Message: "Expected 'case'",
+							Excerpt: reader.PointExcerpt(),
+						}
 					}
-					return nil, source.Diagnose("Expected 'default'", reader.PointExcerpt())
+					return nil, source.Diagnostic{
+						Message: "Expected 'default'",
+						Excerpt: reader.PointExcerpt(),
+					}
 				}
-				return nil, source.Diagnose("Expected ':'", reader.PointExcerpt())
+				return nil, source.Diagnostic{
+					Message: "Expected ':'",
+					Excerpt: reader.PointExcerpt(),
+				}
 			}
 			return nil, err
 		}
 		if reader.ReadWord("if") {
-			condition, diagnostic := ReadExpression(reader, All, false)
+			condition, diagnostic := ReadExpression(reader, PrecAll, escape)
 			if diagnostic == nil {
 				if reader.ReadSyntax(":") {
-					body, diagnostic := ReadExpression(reader, All, false)
+					body, diagnostic := ReadExpression(reader, PrecAll, escape)
 					if diagnostic == nil {
 						if reader.ReadWord("else") {
-							otherwise, diagnostic := ReadExpression(reader, precedence, escape)
+							otherwise, diagnostic := ReadExpression(reader, PrecOr, escape)
 							if diagnostic == nil {
-								return ast.If{
+								return ReadTrailing(reader, ast.If{
 									Condition: condition,
 									Body:      body,
 									Otherwise: otherwise,
 									Excerpt:   otherwise.Origin().Expand(position),
-								}, nil
+								}, precedence, escape)
 							}
 							return nil, diagnostic
 						}
-						return nil, source.Diagnose("Expected 'else'", reader.PointExcerpt())
+						return nil, source.Diagnostic{
+							Message: "Expected 'else'",
+							Excerpt: reader.PointExcerpt(),
+						}
 					}
 					return nil, diagnostic
 				}
-				return nil, source.Diagnose("Expected ':'", reader.PointExcerpt())
+				return nil, source.Diagnostic{
+					Message: "Expected ':'",
+					Excerpt: reader.PointExcerpt(),
+				}
 			}
 			return nil, diagnostic
 		}
-		// TODO: Perhaps (somehow) change the order?
-		if reader.ReadWord("with") {
-			expression, err := ReadExpression(reader, precedence, escape)
-			if err == nil {
-				if reader.ReadWord("as") {
-					identifier, err := reader.ReadIdentifier()
-					if err == nil {
-						if reader.ReadSyntax(":") {
-							body, err := ReadExpression(reader, precedence, escape)
-							if err == nil {
-								return ast.With{
-									Identifier: identifier,
-									Expression: expression,
-									Body:       body,
-									Excerpt:    body.Origin().Expand(position),
-								}, nil
-							}
-							return nil, err
-						}
-						return nil, source.Diagnose("Expected ':'", reader.PointExcerpt())
-					}
-					return nil, err
-				}
-				return nil, source.Diagnose("Expected 'as'", reader.PointExcerpt())
-			}
-			return nil, err
-		}
 		if reader.ReadWord("raise") {
-			expression, err := ReadExpression(reader, precedence, escape)
+			expression, err := ReadExpression(reader, PrecOr, escape)
 			if err == nil {
-				return ast.Raise{
+				return ReadTrailing(reader, ast.Raise{
 					Expression: expression,
 					Excerpt:    expression.Origin().Expand(position),
-				}, nil
+				}, precedence, escape)
 			}
 			return nil, err
 		}
 		if reader.ReadWord("not") {
-			expression, err := ReadExpression(reader, precedence, escape)
+			expression, err := ReadExpression(reader, PrecNone, escape)
 			if err == nil {
 				return ReadTrailing(reader, ast.Not{
 					Expression: expression,
@@ -244,7 +248,7 @@ func ReadExpression(reader *source.Reader, precedence int, escape bool) (ast.Exp
 					}, precedence, escape)
 				}
 				for reader.SkipWhitespace() {
-					argument, diagnostic := ReadExpression(reader, precedence, false)
+					argument, diagnostic := ReadExpression(reader, precedence, escape)
 					if diagnostic == nil {
 						buffer = append(buffer, argument)
 						if reader.ReadSyntax(",") {
@@ -258,11 +262,17 @@ func ReadExpression(reader *source.Reader, precedence int, escape bool) (ast.Exp
 								Bare:       false,
 							}, precedence, escape)
 						}
-						return nil, source.Diagnose("Expected ')'", reader.PointExcerpt())
+						return nil, source.Diagnostic{
+							Message: "Expected ')'",
+							Excerpt: reader.PointExcerpt(),
+						}
 					}
 					return nil, diagnostic
 				}
-				return nil, source.Diagnose("Expected ')'", reader.PointExcerpt())
+				return nil, source.Diagnostic{
+					Message: "Expected ')'",
+					Excerpt: reader.PointExcerpt(),
+				}
 			}
 			return ReadTrailing(reader, ast.Call{
 				Identifier: identifier,
@@ -273,12 +283,15 @@ func ReadExpression(reader *source.Reader, precedence int, escape bool) (ast.Exp
 		}
 		return nil, diagnostic
 	}
-	return nil, source.Diagnose("Expected an expression", reader.PointExcerpt())
+	return nil, source.Diagnostic{
+		Message: "Expected an expression",
+		Excerpt: reader.PointExcerpt(),
+	}
 }
 
 func ReadTrailing(reader *source.Reader, expression ast.Expression, precedence int, escape bool) (ast.Expression, error) {
 	if precedence >= PrecMul && reader.ReadSyntax("*") {
-		right, err := ReadExpression(reader, PrecMul, false)
+		right, err := ReadExpression(reader, PrecNone, escape)
 		if err == nil {
 			return ReadTrailing(reader, ast.Mul{
 				Left:    expression,
@@ -289,7 +302,7 @@ func ReadTrailing(reader *source.Reader, expression ast.Expression, precedence i
 		return right, err
 	}
 	if precedence >= PrecMul && reader.ReadSyntax("/") {
-		right, err := ReadExpression(reader, PrecMul, false)
+		right, err := ReadExpression(reader, PrecNone, escape)
 		if err == nil {
 			return ReadTrailing(reader, ast.Div{
 				Left:    expression,
@@ -300,7 +313,7 @@ func ReadTrailing(reader *source.Reader, expression ast.Expression, precedence i
 		return right, err
 	}
 	if precedence >= PrecAdd && reader.ReadSyntax("+") {
-		right, err := ReadExpression(reader, PrecAdd, false)
+		right, err := ReadExpression(reader, PrecMul, escape)
 		if err == nil {
 			return ReadTrailing(reader, ast.Add{
 				Left:    expression,
@@ -311,7 +324,7 @@ func ReadTrailing(reader *source.Reader, expression ast.Expression, precedence i
 		return right, err
 	}
 	if precedence >= PrecAdd && reader.ReadSyntax("-") {
-		right, err := ReadExpression(reader, PrecAdd, false)
+		right, err := ReadExpression(reader, PrecMul, escape)
 		if err == nil {
 			return ReadTrailing(reader, ast.Sub{
 				Left:    expression,
@@ -322,29 +335,29 @@ func ReadTrailing(reader *source.Reader, expression ast.Expression, precedence i
 		return right, err
 	}
 	if precedence >= PrecRel && !escape && reader.ReadSyntax("<") {
-		right, err := ReadExpression(reader, PrecRel, false)
+		right, err := ReadExpression(reader, PrecAdd, escape)
 		if err == nil {
 			return ReadTrailing(reader, ast.Less{
 				Left:    expression,
 				Right:   right,
 				Excerpt: expression.Origin().Union(*right.Origin()),
-			}, precedence, false)
+			}, precedence, escape)
 		}
 		return right, err
 	}
 	if precedence >= PrecRel && !escape && reader.ReadSyntax(">") {
-		right, err := ReadExpression(reader, PrecRel, false)
+		right, err := ReadExpression(reader, PrecAdd, escape)
 		if err == nil {
 			return ReadTrailing(reader, ast.Greater{
 				Left:    expression,
 				Right:   right,
 				Excerpt: expression.Origin().Union(*right.Origin()),
-			}, precedence, false)
+			}, precedence, escape)
 		}
 		return right, err
 	}
 	if precedence >= PrecComp && reader.ReadSyntax("=") {
-		other, err := ReadExpression(reader, PrecComp, escape)
+		other, err := ReadExpression(reader, PrecRel, escape)
 		if err == nil {
 			return ReadTrailing(reader, ast.Compare{
 				Left:    expression,
@@ -366,7 +379,7 @@ func ReadTrailing(reader *source.Reader, expression ast.Expression, precedence i
 		return nil, err
 	}
 	if precedence >= PrecAnd && reader.ReadWord("and") {
-		right, err := ReadExpression(reader, PrecAnd, escape)
+		right, err := ReadExpression(reader, PrecComp, escape)
 		if err == nil {
 			return ReadTrailing(reader, ast.And{
 				Left:    expression,
@@ -374,10 +387,10 @@ func ReadTrailing(reader *source.Reader, expression ast.Expression, precedence i
 				Excerpt: expression.Origin().Union(*right.Origin()),
 			}, precedence, escape)
 		}
-		return right, err
+		return nil, err
 	}
 	if precedence >= PrecOr && reader.ReadWord("or") {
-		right, err := ReadExpression(reader, PrecOr, escape)
+		right, err := ReadExpression(reader, PrecAdd, escape)
 		if err == nil {
 			return ReadTrailing(reader, ast.Or{
 				Left:    expression,
@@ -385,7 +398,43 @@ func ReadTrailing(reader *source.Reader, expression ast.Expression, precedence i
 				Excerpt: expression.Origin().Union(*right.Origin()),
 			}, precedence, escape)
 		}
-		return right, err
+		return nil, err
+	}
+	if precedence >= PrecWhere && reader.ReadWord("where") {
+		var buffer []ast.Binding
+		for reader.SkipWhitespace() {
+			identifier, err := reader.ReadIdentifier()
+			if err == nil {
+				if reader.ReadSyntax(":") {
+					binding, err := ReadExpression(reader, PrecOr, escape)
+					if err == nil {
+						buffer = append(buffer, ast.Binding{
+							Identifier: identifier,
+							Expression: binding,
+						})
+						if reader.ReadSyntax(",") {
+							continue
+						}
+						return ReadTrailing(reader, ast.Where{
+							Bindings: buffer,
+							Body:     expression,
+							Excerpt:  expression.Origin().Union(*buffer[len(buffer)-1].Expression.Origin()),
+						}, PrecWhere, escape)
+					}
+					return nil, err
+				}
+				return nil, source.Diagnostic{
+					Message: "Expected ':'",
+					Excerpt: reader.PointExcerpt(),
+				}
+			}
+			return nil, err
+		}
+		return ReadTrailing(reader, ast.Where{
+			Bindings: buffer,
+			Body:     expression,
+			Excerpt:  expression.Origin().Union(*buffer[len(buffer)-1].Expression.Origin()),
+		}, PrecWhere, escape)
 	}
 	return expression, nil
 }
@@ -410,16 +459,16 @@ func ReadEntry(reader *source.Reader) (Definition, error) {
 					}()
 					if diagnostic == nil {
 						if reader.ReadSyntax(":") {
-							body, diagnostic := ReadExpression(reader, All, false)
+							body, diagnostic := ReadExpression(reader, PrecAll, false)
 							if diagnostic == nil {
 								excerpt := body.Origin().Expand(position)
 								return Macro{
 									Identifier: identifier,
-									Macro: &ast.Source{
+									Macro: &ast.Macro{
 										Identifier: identifier,
-										Pattern:    annotation,
-										Params:     parameters,
 										Body:       body,
+										Pattern:    annotation,
+										Parameters: parameters,
 										Excerpt:    excerpt,
 									},
 									Excerpt: excerpt,
@@ -427,7 +476,10 @@ func ReadEntry(reader *source.Reader) (Definition, error) {
 							}
 							return nil, diagnostic
 						}
-						return nil, source.Diagnose("Expected ':'", reader.PointExcerpt())
+						return nil, source.Diagnostic{
+							Message: "Expected ':'",
+							Excerpt: reader.PointExcerpt(),
+						}
 					}
 					return nil, diagnostic
 				}
@@ -449,11 +501,17 @@ func ReadEntry(reader *source.Reader) (Definition, error) {
 					}
 					return nil, diagnostic
 				}
-				return nil, source.Diagnose("Expected ':'", reader.PointExcerpt())
+				return nil, source.Diagnostic{
+					Message: "Expected ':'",
+					Excerpt: reader.PointExcerpt(),
+				}
 			}
 			return nil, diagnostic
 		}
-		return nil, source.Diagnose("Expected 'def'", reader.PointExcerpt())
+		return nil, source.Diagnostic{
+			Message: "Expected 'def'",
+			Excerpt: reader.PointExcerpt(),
+		}
 	}
 	return nil, nil
 }
@@ -484,13 +542,19 @@ func ReadParameters(reader *source.Reader) ([]ast.Parameter, error) {
 					if reader.ReadSyntax(")") {
 						return buffer, nil
 					}
-					return nil, source.Diagnose("Expected ')'", reader.PointExcerpt())
+					return nil, source.Diagnostic{
+						Message: "Expected ')'",
+						Excerpt: reader.PointExcerpt(),
+					}
 				}
 				return nil, diagnostic
 			}
 			return nil, diagnostic
 		}
-		return nil, source.Diagnose("Expected ')'", reader.PointExcerpt())
+		return nil, source.Diagnostic{
+			Message: "Expected ')'",
+			Excerpt: reader.PointExcerpt(),
+		}
 	}
 	return []ast.Parameter{}, nil
 }
@@ -522,7 +586,7 @@ func ReadLiteral(reader *source.Reader) (ast.Expression, error) {
 							Excerpt: reader.Excerpt(position),
 						})
 					}
-					expression, err := ReadExpression(reader, All, true)
+					expression, err := ReadExpression(reader, PrecAll, true)
 					if err == nil {
 						children = append(children, expression)
 						if reader.SkipWhitespace() {
@@ -531,9 +595,15 @@ func ReadLiteral(reader *source.Reader) (ast.Expression, error) {
 								buffer.Reset()
 								continue
 							}
-							return nil, source.Diagnose("Expected '>'", reader.PointExcerpt())
+							return nil, source.Diagnostic{
+								Message: "Expected '>'",
+								Excerpt: reader.PointExcerpt(),
+							}
 						}
-						return nil, source.Diagnose("Expected '>'", reader.PointExcerpt())
+						return nil, source.Diagnostic{
+							Message: "Expected '>'",
+							Excerpt: reader.PointExcerpt(),
+						}
 					}
 					return nil, err
 				}
@@ -574,13 +644,25 @@ func ReadLiteral(reader *source.Reader) (ast.Expression, error) {
 						buffer.WriteRune('\b')
 						continue
 					}
-					return nil, source.Diagnose("Unrecognized escape sequence", reader.PointExcerpt())
+					return nil, source.Diagnostic{
+						Message: "Unrecognized escape sequence",
+						Excerpt: reader.PointExcerpt(),
+					}
 				}
 				buffer.WriteRune(reader.Read())
 			}
-			return nil, source.Diagnose("Expected '|'", reader.PointExcerpt())
+			return nil, source.Diagnostic{
+				Message: "Expected '|'",
+				Excerpt: reader.PointExcerpt(),
+			}
 		}
-		return nil, source.Diagnose("Expected '|'", reader.PointExcerpt())
+		return nil, source.Diagnostic{
+			Message: "Expected '|'",
+			Excerpt: reader.PointExcerpt(),
+		}
 	}
-	return nil, source.Diagnose("Expected '|'", reader.PointExcerpt())
+	return nil, source.Diagnostic{
+		Message: "Expected '|'",
+		Excerpt: reader.PointExcerpt(),
+	}
 }

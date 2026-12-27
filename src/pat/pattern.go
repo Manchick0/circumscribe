@@ -2,11 +2,9 @@ package pat
 
 import (
 	"circumscribe/env"
-	"circumscribe/iters"
 	"circumscribe/sgr"
 	"circumscribe/source"
 	"fmt"
-	"iter"
 	"maps"
 	"slices"
 	"strings"
@@ -357,11 +355,11 @@ func (self *ellipsis) Origin() *source.Excerpt {
 }
 
 func (self *ellipsis) Pretty(color bool, precedence int) string {
-	return fmt.Sprintf("%s...", self.pattern.Pretty(color, PrecEll))
+	return fmt.Sprintf("%s...", self.pattern.Pretty(color, PrecPost))
 }
 
 func (self *ellipsis) String() string {
-	return self.Pretty(false, PrecEll)
+	return self.Pretty(false, PrecPost)
 }
 
 type complement struct {
@@ -395,11 +393,11 @@ func (self *complement) Origin() *source.Excerpt {
 }
 
 func (self *complement) Pretty(color bool, precedence int) string {
-	return fmt.Sprintf("!%s", self.pattern.Pretty(color, PrecEll))
+	return fmt.Sprintf("!%s", self.pattern.Pretty(color, PrecPost))
 }
 
 func (self *complement) String() string {
-	return self.Pretty(false, PrecEll)
+	return self.Pretty(false, PrecPost)
 }
 
 type reference struct {
@@ -806,14 +804,6 @@ func (self *nFA) step(from uint16, w [2]rune) []uint16 {
 	return slices.Collect(maps.Keys(buffer))
 }
 
-func (self *nFA) alphabet(from uint16) [][2]rune {
-	var buffer [][2]rune
-	for _, thread := range self.transition[from] {
-		buffer = append(buffer, thread.w)
-	}
-	return disjoin(buffer)
-}
-
 // Compute a string representation of
 // the given non-deterministic state Q.
 // ---
@@ -833,24 +823,44 @@ func serialize(Q map[uint16]bool) string {
 func (self *nFA) shift(n int) nFA {
 	return nFA{
 		initial: self.initial + uint16(n),
-		accept: slices.Collect(iters.Fmap(slices.Values(self.accept), func(q uint16) uint16 {
-			return q + uint16(n)
-		})),
-		epsilon: slices.Collect(iters.Fmap(slices.Values(self.epsilon), func(xs []uint16) []uint16 {
-			return slices.Collect(iters.Fmap(slices.Values(xs), func(q uint16) uint16 {
-				return q + uint16(n)
-			}))
-		})),
-		transition: slices.Collect(iters.Fmap(slices.Values(self.transition), func(xs []thread) []thread {
-			return slices.Collect(iters.Fmap(slices.Values(xs), func(t thread) thread {
-				return thread{
-					w: t.w,
-					q: slices.Collect(iters.Fmap(slices.Values(t.q), func(q uint16) uint16 {
-						return q + uint16(n)
-					})),
+		accept: func() []uint16 {
+			var buffer []uint16
+			for _, q := range self.accept {
+				buffer = append(buffer, q+uint16(n))
+			}
+			return buffer
+		}(),
+		epsilon: func() [][]uint16 {
+			var buffer [][]uint16
+			for _, Q := range self.epsilon {
+				var QQ []uint16
+				for _, q := range Q {
+					QQ = append(QQ, q+uint16(n))
 				}
-			}))
-		})),
+				buffer = append(buffer, QQ)
+			}
+			return buffer
+		}(),
+		transition: func() [][]thread {
+			var buffer [][]thread
+			for _, Q := range self.transition {
+				var QQ []thread
+				for _, t := range Q {
+					QQ = append(QQ, thread{
+						w: t.w,
+						q: func() []uint16 {
+							var buffer []uint16
+							for _, q := range t.q {
+								buffer = append(buffer, q+uint16(n))
+							}
+							return buffer
+						}(),
+					})
+				}
+				buffer = append(buffer, QQ)
+			}
+			return buffer
+		}(),
 	}
 }
 
@@ -864,12 +874,14 @@ func (self *nFA) closure(q uint16) map[uint16]bool {
 }
 
 func disjoin(candidates [][2]rune) [][2]rune {
-	entries := slices.Collect(iters.Bind(slices.Values(candidates), func(candidate [2]rune) iter.Seq[[2]rune] {
-		return slices.Values([][2]rune{
-			{candidate[0], 1},
-			{candidate[1], -1},
-		})
-	}))
+	entries := func() [][2]rune {
+		var buffer [][2]rune
+		for _, candidate := range candidates {
+			buffer = append(buffer, [2]rune{candidate[0], 1})
+			buffer = append(buffer, [2]rune{candidate[0], -1})
+		}
+		return buffer
+	}()
 	slices.SortFunc(entries, func(a [2]rune, b [2]rune) int {
 		if a[0] == b[0] {
 			return int(a[1] - b[1])
@@ -890,7 +902,7 @@ func disjoin(candidates [][2]rune) [][2]rune {
 }
 
 const (
-	PrecEll = iota
+	PrecPost = iota
 	PrecAnd
 	PrecMul
 	PrecAdd
@@ -906,17 +918,20 @@ func ReadPattern(reader *source.Reader, precedence int) (Pattern, error) {
 				if reader.ReadSyntax(")") {
 					return readTrailing(reader, expression, precedence)
 				}
-				return nil, source.Diagnose("Expected ')'", reader.PointExcerpt())
+				return nil, source.Diagnostic{
+					Message: "Expected ')'",
+					Excerpt: reader.PointExcerpt(),
+				}
 			}
 			return nil, diagnostic
 		}
 		if reader.ReadOnly("!") {
-			pattern, err := ReadPattern(reader, PrecEll)
+			pattern, err := ReadPattern(reader, PrecPost)
 			if err == nil {
 				excerpt := pattern.Origin().Expand(position)
 				return readTrailing(reader, &complement{
 					pattern: pattern,
-					excerpt: &excerpt,
+					excerpt: excerpt,
 					machine: nil,
 				}, precedence)
 			}
@@ -942,16 +957,21 @@ func ReadPattern(reader *source.Reader, precedence int) (Pattern, error) {
 			break
 		}
 		if buffer.Len() > 0 {
-			excerpt := reader.Excerpt(position)
 			return readTrailing(reader, &reference{
 				identifier: buffer.String(),
-				excerpt:    &excerpt,
+				excerpt:    reader.Excerpt(position),
 				machine:    nil,
 			}, precedence)
 		}
-		return nil, source.Diagnose("Expected an identifier", reader.PointExcerpt())
+		return nil, source.Diagnostic{
+			Message: "Expected an identifier",
+			Excerpt: reader.PointExcerpt(),
+		}
 	}
-	return nil, source.Diagnose("Expected a pattern", reader.PointExcerpt())
+	return nil, source.Diagnostic{
+		Message: "Expected a pattern",
+		Excerpt: reader.PointExcerpt(),
+	}
 }
 
 func readInterval(reader *source.Reader, left *literal) (Pattern, error) {
@@ -965,7 +985,7 @@ func readInterval(reader *source.Reader, left *literal) (Pattern, error) {
 					excerpt := left.Origin().Union(*right.Origin())
 					return &interval{
 						interval: [2]rune{from, to + 1},
-						excerpt:  &excerpt,
+						excerpt:  excerpt,
 						machine:  nil,
 					}, nil
 				}
@@ -991,10 +1011,9 @@ func readLiteral(reader *source.Reader) (*literal, error) {
 			var buffer strings.Builder
 			for reader.CanRead() {
 				if reader.ReadOnly("|") {
-					excerpt := reader.Excerpt(position)
 					return &literal{
 						literal: buffer.String(),
-						excerpt: &excerpt,
+						excerpt: reader.Excerpt(position),
 						machine: nil,
 					}, nil
 				}
@@ -1035,24 +1054,46 @@ func readLiteral(reader *source.Reader) (*literal, error) {
 						buffer.WriteRune('\b')
 						continue
 					}
-					return nil, source.Diagnose("Unrecognized escape sequence", reader.PointExcerpt())
+					return nil, source.Diagnostic{
+						Message: "Unrecognized escape sequence",
+						Excerpt: reader.PointExcerpt(),
+					}
 				}
 				buffer.WriteRune(reader.Read())
 			}
-			return nil, source.Diagnose("Expected '|'", reader.PointExcerpt())
+			return nil, source.Diagnostic{
+				Message: "Expected '|'",
+				Excerpt: reader.PointExcerpt(),
+			}
 		}
-		return nil, source.Diagnose("Expected '|'", reader.PointExcerpt())
+		return nil, source.Diagnostic{
+			Message: "Expected '|'",
+			Excerpt: reader.PointExcerpt(),
+		}
 	}
-	return nil, source.Diagnose("Expected '|'", reader.PointExcerpt())
+	return nil, source.Diagnostic{
+		Message: "Expected '|'",
+		Excerpt: reader.PointExcerpt(),
+	}
 }
 
 func readTrailing(reader *source.Reader, pattern Pattern, precedence int) (Pattern, error) {
-	if precedence >= PrecEll && reader.ReadSyntax("...") {
+	if precedence >= PrecPost && reader.ReadSyntax("...") {
 		position := reader.Position()
 		excerpt := pattern.Origin().Expand(position)
 		return readTrailing(reader, &ellipsis{
 			pattern: pattern,
-			excerpt: &excerpt,
+			excerpt: excerpt,
+			machine: nil,
+		}, precedence)
+	}
+	if precedence >= PrecPost && reader.ReadSyntax("?") {
+		position := reader.Position()
+		excerpt := pattern.Origin().Expand(position)
+		return readTrailing(reader, &sum{
+			left:    pattern,
+			right:   StdE,
+			excerpt: excerpt,
 			machine: nil,
 		}, precedence)
 	}
@@ -1063,7 +1104,7 @@ func readTrailing(reader *source.Reader, pattern Pattern, precedence int) (Patte
 			return readTrailing(reader, &intersection{
 				left:    pattern,
 				right:   other,
-				excerpt: &excerpt,
+				excerpt: excerpt,
 				machine: nil,
 			}, precedence)
 		}
@@ -1076,7 +1117,7 @@ func readTrailing(reader *source.Reader, pattern Pattern, precedence int) (Patte
 			return readTrailing(reader, &product{
 				left:    pattern,
 				right:   factor,
-				excerpt: &excerpt,
+				excerpt: excerpt,
 				machine: nil,
 			}, precedence)
 		}
@@ -1089,7 +1130,7 @@ func readTrailing(reader *source.Reader, pattern Pattern, precedence int) (Patte
 			return readTrailing(reader, &sum{
 				left:    pattern,
 				right:   summand,
-				excerpt: &excerpt,
+				excerpt: excerpt,
 				machine: nil,
 			}, precedence)
 		}
@@ -1106,7 +1147,7 @@ func readTrailing(reader *source.Reader, pattern Pattern, precedence int) (Patte
 					excerpt: nil,
 					machine: nil,
 				},
-				excerpt: &excerpt,
+				excerpt: excerpt,
 				machine: nil,
 			}, precedence)
 		}

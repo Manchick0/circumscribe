@@ -1,31 +1,61 @@
 #
-# standard.circumscribe
-# ---
-# The standard library of circumscribe.
+#             standard.circumscribe
 #
-# The 'standard.circumscribe' is loaded before any
-# userspace code, and contains documented macros
-# and patterns that one may reference in their
-# code.
+# (i.) Abstract
 #
-# Circumscribe provides a set of native, intristic
-# macros, suffixed with an apostrophe. The standard
-# library wraps these in a documented layer
+#     The standard library of circumscribe,
+#     containing useful macros and patterns
+#     one commonly relies on in their code.
 #
-# The patterns defined in the standard libraries
-# are referenced internally by circumscribe.
+# (ii.) Description
+# 
+#     The standard library is loaded before
+#     any userspace code, and contains documented
+#     macros and patterns that one may reference
+#     in their code.
+#
+#     Circumscribe provides a set of native,
+#     intristic macros, suffixed with an
+#     apostrophe. One should, however, prefer
+#     their standard-library counterparts in
+#     their code.
+#
+#     The patterns defined in the standard
+#     libraries are referenced internally
+#     by circumscribe, forming this circular
+#     dependency on the standard library.
+#
+# (iii.) License
+#
+#     Copyright (C) 2026 by ivan@rudomotkin.com
+#
+#     Permission to use, copy, modify, and/or
+#     distribute this software for any purpose
+#     with or without fee is hereby granted.
+#
+#     THE SOFTWARE IS PROVIDED "AS IS" AND THE
+#     AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD
+#     TO THIS SOFTWARE INCLUDING ALL IMPLIED
+#     WARRANTIES OF MERCHANTABILITY AND FITNESS.
+#     IN NO EVENT SHALL THE AUTHOR BE LIABLE
+#     FOR ANY SPECIAL, DIRECT, INDIRECT, OR 
+#     CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+#     WHATSOEVER RESULTING FROM LOSS OF USE,
+#     DATA OR PROFITS, WHETHER IN AN ACTION
+#     OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS
+#     ACTION, ARISING OUT OF OR IN CONNECTION
+#     WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
 
-#
-# w @since 0.1.0
+# w
 # ---
 # An alias for any character in the Unicode
 # range from 'u0000' to 'u10FFFF'.
 #
+# @since 0.1.0
 pat w: |\u0000|-|\u10FFFF|
 
-#
-# e @since 0.1.0
+# e
 # ---
 # An alias for the empty pattern '||'.
 #
@@ -39,10 +69,10 @@ pat w: |\u0000|-|\u10FFFF|
 #
 # 'e' is the multiplicative identity.
 #
+# @since 0.1.0
 pat e: ||
 
-#
-# never @since 0.1.0
+# never
 # ---
 # A pattern representing an empty set of
 # languages. Not a single language is
@@ -52,10 +82,10 @@ pat e: ||
 # to the never pattern. 'never' is the
 # additive identity.
 #
+# @since 0.1.0
 pat never: w & e
 
-#
-# any @since 0.1.0
+# any 
 # ---
 # A pattern representing any possible snippet.
 #
@@ -64,10 +94,10 @@ pat never: w & e
 # consider a more suitable pattern for you needs
 # before defaulting to any.
 #
+# @since 0.1.0
 pat any: !never
 
-#
-# s @since 0.1.0
+# s
 # ---
 # A pattern matching a single ASCII
 # whitespace character.
@@ -79,10 +109,10 @@ pat any: !never
 # match |Hello,<s...><name: any>!| in src:
 #     ...
 #
+# @since 0.1.0
 pat s: |\u0009|-|\u000D| + |\u0020|
 
-#
-# boolean @since 0.1.0
+# boolean
 # ---
 # A pattern representing the two boolean
 # literals, 'true' and 'false'.
@@ -93,10 +123,10 @@ pat s: |\u0009|-|\u000D| + |\u0020|
 # among others, in the condition of an 'if'
 # expression.
 #
+# @since 0.1.0
 pat boolean: |true| + |false|
 
-#
-# natural @since 0.1.0
+# natural
 # ---
 # A pattern representing a natural number,
 # including the literal zero.
@@ -106,178 +136,266 @@ pat boolean: |true| + |false|
 #
 # (|5| * |5|) + (|100| / |10) - |1|
 #
+# @since 0.1.0
 pat natural: |0| + (|1|-|9| * |0|-|9|...)
 
-#
-# lt @since 0.1.0
+# lt
 # ---
 # An alias for the '<' symbol.
 #
-# In order to include a literal '<' in
-# a circumscribed file, one has to escape
-# it as follows:
-#
-# 5 <|\<|> 7
-#
-# Instead, it's recommended to use 'lt':
+# In order to include a literal '<'
+# in a circumscribed file, one may
+# escape it as follows:
 #
 # 5 <lt> 7
 #
+# @since 0.1.0
 def lt: |\u003C|
 
-#
-# gt @since 0.1.0
+# gt
 # ---
 # An alias for the '>' symbol.
 #
-# While a literal '>' may appear unchanged
-# in a circumscribed file, the 'gt' macro
-# was included as a counterpart to the
-# 'lt' macro for the sake of symmetry.
-#
+# @since 0.1.0
 def gt: |\u003E|
 
-#
-# ord(w) @since 0.1.0
+# bar
 # ---
-# Compute the Unicode codepoint of
-# the given character.
+# An alias for the '|' symbol.
 #
+# @since 6.0.0
+def bar: |\u007C|
+
+# ord(w)
+# ---
+# Compute the Unicode codepoint
+# of the given character.
+#
+# @since 0.1.0
 def ord(w: w) -> natural:
     ord'(w)
 
-#
-# chr(point) @since 0.1.0
+# chr(point)
 # ---
 # Compute the Unicode character for
 # the given codepoint.
 #
+# @since 0.1.0
 def chr(point: natural) -> w:
     chr'(point)
 
-#
-# head(source) @since 0.1.0
+# head(source)
 # ---
-# Returns the firstmost character
-# of the given source:
+# Return the firstmost character
+# of the given source.
 #
-# head(|Hello, World!|) = |H|
-#
+# @since 0.1.0
 def head(source: any) -> w + e:
     head'(source)
 
-#
-# tail(source) @since 0.1.0 
+# tail(source)
 # ---
-# Returns the tail of the given
-# source:
+# Return the section of
+# the given source after
+# the first character.
 #
-# tail(|Hello, World!|) = |ello, World!|
-#
+# @since 0.1.0
 def tail(source: any) -> any:
     tail'(source)
 
-#
-# trim(source) @since 0.1.0
+# trim(source)
 # ---
-# Trim the trailing and leading whitespace
-# from the given source.
+# Trim the trailing and
+# leading whitespace from
+# the given source.
 #
+# @since 0.1.0
 def trim(source: any) -> any:
     trim'(source)
 
-#
-# length(source) @since 0.1.0
+# length(source)
 # ---
-# Compute the length of the given source.
+# Compute the length of
+# the given source.
 #
+# @since 0.1.0
 def length(source: any) -> natural:
     length'(source)
 
-#
-# reverse(source) @since 0.1.0
+# reverse(source)
 # ---
 # Reverse the given source.
 #
+# @since 0.1.0
 def reverse(source: any) -> any:
     reverse'(source)
 
-#
-# lowercase(source) @since 0.1.0
+# lowercase(source)
 # ---
-# Compute a snippet identical to the given
-# source, with all letters replaced with
-# their lowercase counterparts.
+# Compute a snippet identical
+# to the given source, with all
+# letters replaced with their
+# lowercase counterparts.
 #
+# @since 0.1.0
 def lowercase(source: any) -> any:
     lowercase'(source)
 
-#
-# uppercase(source) @since 0.1.0
+# uppercase(source)
 # ---
-# Compute a snippet identical to the given
-# source, with all letters replaced with
-# their uppercase counterparts.
+# Compute a snippet identical
+# to the given source, with all
+# letters replaced with their
+# uppercase counterparts.
 #
+# @since 0.1.0
 def uppercase(source: any) -> any:
     uppercase'(source)
 
-#
-# contains(source, snippet) @since 0.1.0
+# contains(source, snippet)
 # ---
-# Determine whether the given snippet
-# appears in the given source.
+# Determine whether the given
+# snippet appears in the given
+# source.
 #
-def contains(source: any, snippet: any) -> boolean:
+# @since 0.1.0
+def contains(source: any, snippet: any) -> boolean: # hello
     contains'(source, snippet)
 
-#
-# shell(expression) @since 0.5.0
-#                   @impure
+# shell(expression)
 # ---
-# Execute the given shell
-# expression, and return
-# the stdout.
+# Execute the given shell expression,
+# and return the captured stdout.
 #
-# All trailing newlines
-# (0x0A) from the stdout
-# are removed.
+# All trailing newlines (0x0A) from
+# the captured stdout are removed.
 #
-# If a non-zero exit code
-# is returned, the stderr
-# is 'raised' instead.
+# If a non-zero exit code is returned,
+# the stderr is 'raised' instead.
 #
 # - Here be dragons!
-# 
+#
+# @since 0.5.0
+# @impure
 def shell(expression: any) -> any:
     shell'(expression)
 
-#
-# read(path) @since 0.1.0
-#            @impure
+# read(path)
 # ---
-# Read the content of the given file.
-# 
+# Read the content of the
+# given file.
+#
+# @since 0.1.0
+# @impure
 def read(path: any) -> any:
     read'(path)
 
-#
-# env(name) @since 0.1.0
-#           @impure
+# evaluate(expression)
 # ---
-# Return the value of the given environment
-# variable, or an empty snippet if unset. 
+# Evaluate the given expression
+# in the root environment.
 #
+# It is commonly desired to
+# supply arguments to the
+# expression. This may be
+# achieved as follows:
+#
+# evaluate(|<expr> where x: <escape(x)>|)
+#
+# As such, 'evaluate' may be
+# used to model first-order
+# functions:
+#
+# fmap(sequence, |lowercase(it)|)
+#
+# @since 0.6.0
+# @impure
+def evaluate(expression: any) -> any:
+    evaluate'(expression)
+
+# env(name)
+# ---
+# Return the value of the
+# given environment variable,
+# or an empty snippet if unset. 
+#
+# @since 0.1.0
+# @impure
 def env(name: any) -> any:
     env'(name)
 
-#
-# meaningful(source) @since 0.1.0
+# meaningful(source)
 # ---
 # Determine whether the given source is
 # non-empty.
 #
+# @since 0.1.0
 def meaningful(source: any) -> boolean:
     if length(source) > |0|:
         |true|
     else |false|
+
+# cescape(source)
+# ---
+# Surround the given 'source'
+# in a pair of double quotes,
+# and escape any special
+# characters within it.
+#
+# @since 0.6.0
+def cescape(source: any):
+    |"<cescape'(source, ||)>"|
+
+def cescape'(source: any, buffer: any) -> any:
+    if meaningful(source):
+        switch head: 
+            case |"|:  cescape'(tail, |<buffer><|\\"|>|)
+            case |\\|: cescape'(tail, |<buffer><|\\\\|>|)
+            case |\n|: cescape'(tail, |<buffer><|\\n|>|)
+            case |\t|: cescape'(tail, |<buffer><|\\t|>|)
+            case |\r|: cescape'(tail, |<buffer><|\\r|>|)
+            case |\b|: cescape'(tail, |<buffer><|\\b|>|)
+        else cescape'(tail, |<buffer><head>|) where
+            head: head(source),
+            tail: tail(source)
+    else buffer
+
+# escape(source)
+# ---
+# Surround the given 'source'
+# in a pair of vertical bars,
+# and escape any special
+# characters within it.
+#
+# @since 0.6.0
+def escape(source: any):
+    |\|<escape'(source, ||)>\||
+
+def escape'(source: any, buffer: any) -> any:
+    if meaningful(source):
+        switch head:
+            case |\||: escape'(tail, |<buffer><|\\\||>|)
+            case |\\|: escape'(tail, |<buffer><|\\\\|>|)
+            case |\<|: escape'(tail, |<buffer><|\\\<|>|)
+            case |\n|: escape'(tail, |<buffer><|\\n|>|)
+            case |\t|: escape'(tail, |<buffer><|\\t|>|)
+            case |\r|: escape'(tail, |<buffer><|\\r|>|)
+            case |\b|: escape'(tail, |<buffer><|\\b|>|)
+        else escape'(tail, |<buffer><head>|) where
+            head: head(source),
+            tail: tail(source)
+    else buffer
+
+# either(a, b)
+# ---
+# Return the given 'a' if
+# meaningful, and the
+# given 'b' otherwise:
+#
+# either(env(|foo|), |bar|)
+#
+# @since 0.6.0
+def either(a: any, b: any) -> any:
+    if meaningful(a):
+        a
+    else b

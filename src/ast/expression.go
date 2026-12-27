@@ -28,15 +28,15 @@ type Expression interface {
 }
 
 type Bounce struct {
-	Delegate  Macro
+	Delegate  *Macro
 	Arguments []string
 }
 
 // Compile the given expression, expecting
 // it to conform to the given pattern.
 // ---
-func Expect(self Expression, envm env.Environment[Macro], envp env.Environment[pat.Pattern], branch env.Branch[Macro], pattern pat.Pattern) (pat.Pattern, error) {
-	from, err := Compile(self, envm, envp, branch)
+func Expect(self Expression, envm env.Environment[*Macro], envp env.Environment[pat.Pattern], pattern pat.Pattern) (pat.Pattern, error) {
+	from, err := Compile(self, envm, envp)
 	if err == nil {
 		if pattern != nil {
 			left, err := from.Compile(envp, env.Branch[pat.Pattern]{})
@@ -69,7 +69,7 @@ func Expect(self Expression, envm env.Environment[Macro], envp env.Environment[p
 // the given expression. If an error occurs,
 // it is returned instead. An expression must
 // be compiled before it may be evaluated.
-func Evaluate(self Expression, envm env.Environment[Macro], envp env.Environment[pat.Pattern], recursion int) (string, *Bounce, error) {
+func Evaluate(self Expression, envm env.Environment[*Macro], envp env.Environment[pat.Pattern], recursion int) (string, *Bounce, error) {
 	if self, ok := self.(Literal); ok {
 		return self.Literal, nil, nil
 	}
@@ -96,12 +96,15 @@ func Evaluate(self Expression, envm env.Environment[Macro], envp env.Environment
 			return "", bounce, diagnostic
 		}
 		entry, _ := envm.Traverse(self.Identifier)
-		snippet, err := entry.Evaluate(envm, envp, buffer, recursion)
+		snippet, err := entry.Evaluate(*envm.Root, *envp.Root, buffer, recursion)
 		if err != nil {
 			if _, ok := err.(source.Diagnostic); ok {
 				return "", nil, err
 			}
-			return "", nil, source.Diagnose(err.Error(), self.Excerpt)
+			return "", nil, source.Diagnostic{
+				Message: err.Error(),
+				Excerpt: self.Excerpt,
+			}
 		}
 		return snippet, nil, nil
 	}
@@ -127,15 +130,19 @@ func Evaluate(self Expression, envm env.Environment[Macro], envp env.Environment
 			for _, branch := range self.Branches {
 				layer := branch.Grammar.Match(source)
 				if layer != nil {
-					buffer := map[string]Macro{}
+					buffer := env.Layer[*Macro]{}
 					for name, snippet := range layer {
-						buffer[name] = Constant{
-							identifier: name,
-							constant:   snippet,
+						buffer[name] = &Macro{
+							Identifier: name,
+							Pattern:    pat.Literal(snippet),
+							Body: Literal{
+								Literal: snippet,
+								Excerpt: nil,
+							},
 						}
 						continue
 					}
-					return Evaluate(branch.Body, env.Environment[Macro]{
+					return Evaluate(branch.Body, env.Environment[*Macro]{
 						Root:    envm.Root,
 						Parent:  &envm,
 						Entries: buffer,
@@ -161,30 +168,53 @@ func Evaluate(self Expression, envm env.Environment[Macro], envp env.Environment
 		}
 		return condition, bounce, diagnostic
 	}
-	if self, ok := self.(With); ok {
-		snippet, bounce, err := Evaluate(self.Expression, envm, envp, recursion)
-		if err == nil && bounce == nil {
-			return Evaluate(self.Body, env.Environment[Macro]{
+	if self, ok := self.(Where); ok {
+		bound, err := func() ([]string, error) {
+			var buffer []string
+			for _, binding := range self.Bindings {
+				snippet, _, err := Evaluate(binding.Expression, envm, envp, recursion)
+				if err == nil {
+					buffer = append(buffer, snippet)
+					continue
+				}
+				return nil, err
+			}
+			return buffer, nil
+		}()
+		if err == nil {
+			return Evaluate(self.Body, env.Environment[*Macro]{
 				Parent: &envm,
 				Root:   envm.Root,
-				Entries: env.Layer[Macro]{
-					self.Identifier: Constant{
-						identifier: self.Identifier,
-						constant:   snippet,
-					},
-				},
+				Entries: func() env.Layer[*Macro] {
+					buffer := env.Layer[*Macro]{}
+					for n, binding := range self.Bindings {
+						buffer[binding.Identifier] = &Macro{
+							Identifier: binding.Identifier,
+							Pattern:    pat.Literal(bound[n]),
+							Body: Literal{
+								Literal: bound[n],
+								Excerpt: nil,
+							},
+						}
+						continue
+					}
+					return buffer
+				}(),
 			}, env.Environment[pat.Pattern]{
 				Parent:  &envp,
 				Root:    envp.Root,
 				Entries: env.Layer[pat.Pattern]{},
 			}, recursion)
 		}
-		return snippet, bounce, err
+		return "", nil, err
 	}
 	if self, ok := self.(Raise); ok {
 		snippet, bounce, err := Evaluate(self.Expression, envm, envp, recursion)
 		if err == nil && bounce == nil {
-			return "", nil, source.Diagnose(snippet, self.Excerpt)
+			return "", nil, source.Diagnostic{
+				Message: snippet,
+				Excerpt: self.Excerpt,
+			}
 		}
 		return snippet, bounce, err
 	}
@@ -299,7 +329,10 @@ func Evaluate(self Expression, envm env.Environment[Macro], envp env.Environment
 					quotient := new(big.Int).Div(left, right)
 					return quotient.Text(10), nil, nil
 				}
-				return "", nil, source.Diagnose("Division by zero", self.Excerpt)
+				return "", nil, source.Diagnostic{
+					Message: "Division by zero",
+					Excerpt: self.Excerpt,
+				}
 			}
 			return right, bounce, diagnostic
 		}
@@ -337,6 +370,9 @@ func Evaluate(self Expression, envm env.Environment[Macro], envp env.Environment
 		}
 		return left, bounce, err
 	}
+	if self, ok := self.(Native); ok {
+		return self.Evaluate(envm, envp, recursion)
+	}
 	panic(reflect.TypeOf(self))
 }
 
@@ -350,16 +386,16 @@ func Evaluate(self Expression, envm env.Environment[Macro], envp env.Environment
 // If an error occurs, it is returned. Otherwise, the
 // simplified expression and its respective pattern is
 // returned instead.
-func Compile(self Expression, envm env.Environment[Macro], envp env.Environment[pat.Pattern], branch env.Branch[Macro]) (pat.Pattern, error) {
+func Compile(self Expression, envm env.Environment[*Macro], envp env.Environment[pat.Pattern]) (pat.Pattern, error) {
 	if self, ok := self.(Literal); ok {
 		return pat.Literal(self.Literal), nil
 	}
 	if self, ok := self.(Snippet); ok {
 		if len(self.Children) > 0 {
-			buffer, err := Compile(self.Children[0], envm, envp, branch)
+			buffer, err := Compile(self.Children[0], envm, envp)
 			if err == nil {
 				for _, child := range self.Children[1:] {
-					pattern, err := Compile(child, envm, envp, branch)
+					pattern, err := Compile(child, envm, envp)
 					if err == nil {
 						buffer = pat.Product(buffer, pattern)
 						continue
@@ -374,38 +410,35 @@ func Compile(self Expression, envm env.Environment[Macro], envp env.Environment[
 	}
 	if self, ok := self.(Call); ok {
 		if macro, ok := envm.Traverse(self.Identifier); ok {
-			parameters := macro.Parameters()
-			if len(self.Arguments) == len(parameters) {
-				for n, argument := range self.Arguments {
-					parameter := parameters[n]
-					_, err := Expect(argument, envm, envp, branch, parameter.Pattern)
+			if len(self.Arguments) == len(macro.Parameters) {
+				if self.Bare && macro.Impure {
+					return nil, source.Diagnostic{
+						Message: fmt.Sprintf("Bare application of an impure macro '%s'", self.Identifier),
+						Excerpt: self.Excerpt,
+					}
+				}
+				for n, parameter := range macro.Parameters {
+					argument := self.Arguments[n]
+					_, err := Expect(argument, envm, envp, parameter.Pattern)
 					if err == nil {
 						continue
 					}
 					return nil, err
 				}
-				inferred, err := macro.Infer(envm, envp, branch)
-				if err == nil {
-					pure, err := macro.IsPure(envm, envp, branch)
-					if err == nil {
-						if pure || !self.Bare {
-							return inferred, nil
-						}
-						return nil, source.Diagnose("Bare application of an impure function", self.Excerpt)
-					}
-					return nil, err
-				}
-				return nil, err
+				return macro.Pattern, nil
 			}
 			return nil, source.Diagnostic{
-				Message: fmt.Sprintf("'%s' expects %d arguments, but %d were provided", self.Identifier, len(parameters), len(self.Arguments)),
-				Excerpt: self.Origin(),
+				Message: fmt.Sprintf("'%s' expects %d arguments, but %d were provided", self.Identifier, len(macro.Parameters), len(self.Arguments)),
+				Excerpt: self.Excerpt,
 			}
 		}
-		return nil, source.Diagnose(fmt.Sprintf("Could not resolve identifier '%s'", self.Identifier), self.Excerpt)
+		return nil, source.Diagnostic{
+			Message: fmt.Sprintf("Could not resolve identifier '%s'", self.Identifier),
+			Excerpt: self.Excerpt,
+		}
 	}
 	if self, ok := self.(Switch); ok {
-		_, err := Compile(self.Source, envm, envp, branch)
+		_, err := Compile(self.Source, envm, envp)
 		if err == nil {
 			enve, err := Under(self.Source, pat.Complement(func() pat.Pattern {
 				if len(self.Branches) > 0 {
@@ -416,28 +449,28 @@ func Compile(self Expression, envm env.Environment[Macro], envp env.Environment[
 					return buffer
 				}
 				return pat.StdNever
-			}()), envm, envp, branch)
+			}()), envm, envp)
 			other, err := Compile(self.Otherwise, enve, env.Environment[pat.Pattern]{
 				Root:    envp.Root,
 				Parent:  &envp,
 				Entries: env.Layer[pat.Pattern]{},
-			}, branch)
+			})
 			if err == nil {
 				buffer := other
 				for _, option := range self.Branches {
 					err := option.Grammar.Compile(envp)
 					if err == nil {
-						envf, err := Under(self.Source, option.Grammar.Pattern(), envm, envp, branch)
+						envf, err := Under(self.Source, option.Grammar.Pattern(), envm, envp)
 						if err == nil {
-							body, err := Compile(option.Body, env.Environment[Macro]{
+							body, err := Compile(option.Body, env.Environment[*Macro]{
 								Root:   envf.Root,
 								Parent: &envf,
-								Entries: func() env.Layer[Macro] {
-									buffer := env.Layer[Macro]{}
+								Entries: func() env.Layer[*Macro] {
+									buffer := env.Layer[*Macro]{}
 									for _, binding := range option.Grammar.Bindings() {
-										buffer[binding.Name] = Placeholder{
-											identifier: binding.Name,
-											pattern:    binding.Pattern,
+										buffer[binding.Name] = &Macro{
+											Identifier: binding.Name,
+											Pattern:    binding.Pattern,
 										}
 									}
 									return buffer
@@ -446,7 +479,7 @@ func Compile(self Expression, envm env.Environment[Macro], envp env.Environment[
 								Root:    envp.Root,
 								Parent:  &envp,
 								Entries: env.Layer[pat.Pattern]{},
-							}, branch)
+							})
 							if err == nil {
 								buffer = pat.Sum(buffer, body)
 								continue
@@ -463,30 +496,46 @@ func Compile(self Expression, envm env.Environment[Macro], envp env.Environment[
 		}
 		return nil, err
 	}
-	if self, ok := self.(With); ok {
-		pattern, err := Compile(self.Expression, envm, envp, branch)
+	if self, ok := self.(Where); ok {
+		patterns, err := func() ([]pat.Pattern, error) {
+			var buffer []pat.Pattern
+			for _, binding := range self.Bindings {
+				pattern, err := Compile(binding.Expression, envm, envp)
+				if err == nil {
+					buffer = append(buffer, pattern)
+					continue
+				}
+				return nil, err
+			}
+			return buffer, nil
+		}()
 		if err == nil {
-			return Compile(self.Body, env.Environment[Macro]{
+			return Compile(self.Body, env.Environment[*Macro]{
 				Root:   envm.Root,
 				Parent: &envm,
-				Entries: env.Layer[Macro]{
-					self.Identifier: Placeholder{
-						identifier: self.Identifier,
-						pattern:    pattern,
-					},
-				},
+				Entries: func() env.Layer[*Macro] {
+					buffer := env.Layer[*Macro]{}
+					for n, binding := range self.Bindings {
+						buffer[binding.Identifier] = &Macro{
+							Identifier: binding.Identifier,
+							Pattern:    patterns[n],
+						}
+						continue
+					}
+					return buffer
+				}(),
 			}, env.Environment[pat.Pattern]{
 				Root:    envp.Root,
 				Parent:  &envp,
 				Entries: env.Layer[pat.Pattern]{},
-			}, branch)
+			})
 		}
 		return nil, err
 	}
 	if self, ok := self.(If); ok {
-		_, err := Expect(self.Condition, envm, envp, branch, pat.StdBoolean)
+		_, err := Expect(self.Condition, envm, envp, pat.StdBoolean)
 		if err == nil {
-			analysis, err := Analyze(self.Condition, envm, envp, branch)
+			analysis, err := Analyze(self.Condition, envm, envp)
 			if err == nil {
 				envf, err := Refine(analysis, envm, envp)
 				if err == nil {
@@ -494,7 +543,7 @@ func Compile(self Expression, envm env.Environment[Macro], envp env.Environment[
 						Root:    envp.Root,
 						Parent:  &envp,
 						Entries: env.Layer[pat.Pattern]{},
-					}, branch)
+					})
 					if err == nil {
 						enve, err := Refine(analysis.Complement(), envm, envp)
 						if err == nil {
@@ -502,7 +551,7 @@ func Compile(self Expression, envm env.Environment[Macro], envp env.Environment[
 								Root:    envp.Root,
 								Parent:  &envp,
 								Entries: env.Layer[pat.Pattern]{},
-							}, branch)
+							})
 							if err == nil {
 								return pat.Sum(body, other), nil
 							}
@@ -519,16 +568,16 @@ func Compile(self Expression, envm env.Environment[Macro], envp env.Environment[
 		return nil, err
 	}
 	if self, ok := self.(Raise); ok {
-		_, err := Compile(self.Expression, envm, envp, branch)
+		_, err := Compile(self.Expression, envm, envp)
 		if err == nil {
 			return pat.StdNever, nil
 		}
 		return nil, err
 	}
 	if self, ok := self.(Compare); ok {
-		_, err := Compile(self.Left, envm, envp, branch)
+		_, err := Compile(self.Left, envm, envp)
 		if err == nil {
-			_, err := Compile(self.Right, envm, envp, branch)
+			_, err := Compile(self.Right, envm, envp)
 			if err == nil {
 				return pat.StdBoolean, nil
 			}
@@ -537,16 +586,16 @@ func Compile(self Expression, envm env.Environment[Macro], envp env.Environment[
 		return nil, err
 	}
 	if self, ok := self.(Satisfies); ok {
-		_, err := Compile(self.Expression, envm, envp, branch)
+		_, err := Compile(self.Expression, envm, envp)
 		if err == nil {
 			return pat.StdBoolean, nil
 		}
 		return nil, err
 	}
 	if self, ok := self.(And); ok {
-		_, err := Expect(self.Left, envm, envp, branch, pat.StdBoolean)
+		_, err := Expect(self.Left, envm, envp, pat.StdBoolean)
 		if err == nil {
-			analysis, err := Analyze(self.Left, envm, envp, branch)
+			analysis, err := Analyze(self.Left, envm, envp)
 			if err == nil {
 				environment, err := Refine(analysis, envm, envp)
 				if err == nil {
@@ -554,7 +603,7 @@ func Compile(self Expression, envm env.Environment[Macro], envp env.Environment[
 						Root:    envp.Root,
 						Parent:  &envp,
 						Entries: env.Layer[pat.Pattern]{},
-					}, branch, pat.StdBoolean)
+					}, pat.StdBoolean)
 					if err == nil {
 						return pat.StdBoolean, nil
 					}
@@ -567,9 +616,9 @@ func Compile(self Expression, envm env.Environment[Macro], envp env.Environment[
 		return nil, err
 	}
 	if self, ok := self.(Or); ok {
-		_, err := Expect(self.Left, envm, envp, branch, pat.StdBoolean)
+		_, err := Expect(self.Left, envm, envp, pat.StdBoolean)
 		if err == nil {
-			analysis, err := Analyze(self.Left, envm, envp, branch)
+			analysis, err := Analyze(self.Left, envm, envp)
 			if err == nil {
 				environment, err := Refine(analysis.Complement(), envm, envp)
 				if err == nil {
@@ -577,7 +626,7 @@ func Compile(self Expression, envm env.Environment[Macro], envp env.Environment[
 						Root:    envp.Root,
 						Parent:  &envp,
 						Entries: env.Layer[pat.Pattern]{},
-					}, branch, pat.StdBoolean)
+					}, pat.StdBoolean)
 					if err == nil {
 						return pat.StdBoolean, nil
 					}
@@ -590,16 +639,16 @@ func Compile(self Expression, envm env.Environment[Macro], envp env.Environment[
 		return nil, err
 	}
 	if self, ok := self.(Not); ok {
-		_, err := Expect(self.Expression, envm, envp, branch, pat.StdBoolean)
+		_, err := Expect(self.Expression, envm, envp, pat.StdBoolean)
 		if err == nil {
 			return pat.StdBoolean, nil
 		}
 		return nil, err
 	}
 	if self, ok := self.(Less); ok {
-		_, err := Expect(self.Left, envm, envp, branch, pat.StdNatural)
+		_, err := Expect(self.Left, envm, envp, pat.StdNatural)
 		if err == nil {
-			_, err := Expect(self.Right, envm, envp, branch, pat.StdNatural)
+			_, err := Expect(self.Right, envm, envp, pat.StdNatural)
 			if err == nil {
 				return pat.StdBoolean, nil
 			}
@@ -608,9 +657,9 @@ func Compile(self Expression, envm env.Environment[Macro], envp env.Environment[
 		return nil, err
 	}
 	if self, ok := self.(Greater); ok {
-		_, err := Expect(self.Left, envm, envp, branch, pat.StdNatural)
+		_, err := Expect(self.Left, envm, envp, pat.StdNatural)
 		if err == nil {
-			_, err := Expect(self.Right, envm, envp, branch, pat.StdNatural)
+			_, err := Expect(self.Right, envm, envp, pat.StdNatural)
 			if err == nil {
 				return pat.StdBoolean, nil
 			}
@@ -619,9 +668,9 @@ func Compile(self Expression, envm env.Environment[Macro], envp env.Environment[
 		return nil, err
 	}
 	if self, ok := self.(Add); ok {
-		_, err := Expect(self.Left, envm, envp, branch, pat.StdNatural)
+		_, err := Expect(self.Left, envm, envp, pat.StdNatural)
 		if err == nil {
-			_, err := Expect(self.Right, envm, envp, branch, pat.StdNatural)
+			_, err := Expect(self.Right, envm, envp, pat.StdNatural)
 			if err == nil {
 				return pat.StdNatural, nil
 			}
@@ -630,9 +679,9 @@ func Compile(self Expression, envm env.Environment[Macro], envp env.Environment[
 		return nil, err
 	}
 	if self, ok := self.(Sub); ok {
-		_, err := Expect(self.Left, envm, envp, branch, pat.StdNatural)
+		_, err := Expect(self.Left, envm, envp, pat.StdNatural)
 		if err == nil {
-			_, err := Expect(self.Right, envm, envp, branch, pat.StdNatural)
+			_, err := Expect(self.Right, envm, envp, pat.StdNatural)
 			if err == nil {
 				return pat.StdNatural, nil
 			}
@@ -641,9 +690,9 @@ func Compile(self Expression, envm env.Environment[Macro], envp env.Environment[
 		return nil, err
 	}
 	if self, ok := self.(Mul); ok {
-		_, err := Expect(self.Left, envm, envp, branch, pat.StdNatural)
+		_, err := Expect(self.Left, envm, envp, pat.StdNatural)
 		if err == nil {
-			_, err := Expect(self.Right, envm, envp, branch, pat.StdNatural)
+			_, err := Expect(self.Right, envm, envp, pat.StdNatural)
 			if err == nil {
 				return pat.StdNatural, nil
 			}
@@ -652,15 +701,18 @@ func Compile(self Expression, envm env.Environment[Macro], envp env.Environment[
 		return nil, err
 	}
 	if self, ok := self.(Div); ok {
-		_, err := Expect(self.Left, envm, envp, branch, pat.StdNatural)
+		_, err := Expect(self.Left, envm, envp, pat.StdNatural)
 		if err == nil {
-			_, err := Expect(self.Right, envm, envp, branch, pat.StdNatural)
+			_, err := Expect(self.Right, envm, envp, pat.StdNatural)
 			if err == nil {
 				return pat.StdNatural, nil
 			}
 			return nil, err
 		}
 		return nil, err
+	}
+	if self, ok := self.(Native); ok {
+		return self.Pattern, nil
 	}
 	panic(reflect.TypeOf(self))
 }
@@ -670,55 +722,49 @@ func Compile(self Expression, envm env.Environment[Macro], envp env.Environment[
 // ---
 // An expression is pretty much always pure,
 // unless it is an application of an impure
-// macro. See [Macro.IsPure].
+// macro. See [Macro.Impure].
 //
 // If an error occurs, it is returned instead.
-func IsPure(self Expression, envm env.Environment[Macro], envp env.Environment[pat.Pattern], branch env.Branch[Macro]) (bool, error) {
+func Impure(self Expression, envm env.Environment[*Macro], envp env.Environment[pat.Pattern]) (bool, error) {
 	if _, ok := self.(Literal); ok {
-		return true, nil
+		return false, nil
 	}
 	if self, ok := self.(Snippet); ok {
 		for _, segment := range self.Children {
-			pure, err := IsPure(segment, envm, envp, branch)
-			if err == nil {
-				if pure {
-					continue
-				}
-				return false, nil
+			impure, err := Impure(segment, envm, envp)
+			if err == nil && !impure {
+				continue
 			}
-			return false, err
+			return impure, err
 		}
-		return true, nil
+		return false, nil
 	}
 	if self, ok := self.(Call); ok {
 		for _, argument := range self.Arguments {
-			pure, diagnostic := IsPure(argument, envm, envp, branch)
-			if diagnostic == nil {
-				if pure {
-					continue
-				}
-				return false, nil
+			impure, err := Impure(argument, envm, envp)
+			if err == nil && !impure {
+				continue
 			}
-			return false, diagnostic
+			return impure, err
 		}
 		macro, _ := envm.Traverse(self.Identifier)
-		return macro.IsPure(envm, envp, branch)
+		return macro.Impure, nil
 	}
 	if self, ok := self.(Switch); ok {
-		pure, err := IsPure(self.Source, envm, envp, branch)
-		if err == nil && pure {
-			pure, err := IsPure(self.Otherwise, envm, envp, branch)
-			if err == nil && pure {
+		impure, err := Impure(self.Source, envm, envp)
+		if err == nil && !impure {
+			impure, err := Impure(self.Otherwise, envm, envp)
+			if err == nil && !impure {
 				for _, option := range self.Branches {
-					pure, err := IsPure(option.Body, env.Environment[Macro]{
+					impure, err := Impure(option.Body, env.Environment[*Macro]{
 						Root:   envm.Root,
 						Parent: &envm,
-						Entries: func() env.Layer[Macro] {
-							buffer := env.Layer[Macro]{}
+						Entries: func() env.Layer[*Macro] {
+							buffer := env.Layer[*Macro]{}
 							for _, binding := range option.Grammar.Bindings() {
-								buffer[binding.Name] = Placeholder{
-									identifier: binding.Name,
-									pattern:    binding.Pattern,
+								buffer[binding.Name] = &Macro{
+									Identifier: binding.Name,
+									Pattern:    binding.Pattern,
 								}
 							}
 							return buffer
@@ -727,120 +773,134 @@ func IsPure(self Expression, envm env.Environment[Macro], envp env.Environment[p
 						Root:    envp.Root,
 						Parent:  &envp,
 						Entries: env.Layer[pat.Pattern]{},
-					}, branch)
-					if err == nil && pure {
+					})
+					if err == nil && !impure {
 						continue
 					}
-					return pure, err
+					return impure, err
 				}
-				return true, nil
+				return false, nil
 			}
-			return pure, err
+			return impure, err
 		}
-		return pure, err
+		return impure, err
+	}
+	if self, ok := self.(Where); ok {
+		for _, binding := range self.Bindings {
+			impure, err := Impure(binding.Expression, envm, envp)
+			if err == nil {
+				if impure {
+					return true, nil
+				}
+				continue
+			}
+			return false, err
+		}
+		return Impure(self.Body, env.Environment[*Macro]{
+			Root:   envm.Root,
+			Parent: &envm,
+			Entries: func() env.Layer[*Macro] {
+				buffer := env.Layer[*Macro]{}
+				for _, binding := range self.Bindings {
+					buffer[binding.Identifier] = &Macro{
+						Identifier: binding.Identifier,
+						Pattern:    pat.StdNever,
+					}
+					continue
+				}
+				return buffer
+			}(),
+		}, env.Environment[pat.Pattern]{
+			Root:    envp.Root,
+			Parent:  &envp,
+			Entries: env.Layer[pat.Pattern]{},
+		})
 	}
 	if self, ok := self.(If); ok {
-		pure, err := IsPure(self.Condition, envm, envp, branch)
-		if err == nil && pure {
-			pure, err := IsPure(self.Body, envm, envp, branch)
-			if err == nil && pure {
-				return IsPure(self.Otherwise, envm, envp, branch)
+		impure, err := Impure(self.Condition, envm, envp)
+		if err == nil && !impure {
+			impure, err := Impure(self.Body, envm, envp)
+			if err == nil && !impure {
+				return Impure(self.Otherwise, envm, envp)
 			}
-			return pure, err
+			return impure, err
 		}
-		return pure, err
-	}
-	if self, ok := self.(With); ok {
-		pure, err := IsPure(self.Expression, envm, envp, branch)
-		if err == nil && pure {
-			return IsPure(self.Body, env.Environment[Macro]{
-				Root:   envm.Root,
-				Parent: &envm,
-				Entries: env.Layer[Macro]{
-					self.Identifier: Placeholder{
-						identifier: self.Identifier,
-						pattern:    pat.StdNever,
-					},
-				},
-			}, env.Environment[pat.Pattern]{
-				Root:    envp.Root,
-				Parent:  &envp,
-				Entries: env.Layer[pat.Pattern]{},
-			}, branch)
-		}
-		return pure, err
+		return impure, err
 	}
 	if self, ok := self.(Compare); ok {
-		pure, err := IsPure(self.Left, envm, envp, branch)
-		if err == nil && pure {
-			return IsPure(self.Right, envm, envp, branch)
+		impure, err := Impure(self.Left, envm, envp)
+		if err == nil && !impure {
+			return Impure(self.Right, envm, envp)
 		}
-		return pure, err
+		return impure, err
 	}
 	if self, ok := self.(And); ok {
-		pure, err := IsPure(self.Left, envm, envp, branch)
-		if err == nil && pure {
-			return IsPure(self.Right, envm, envp, branch)
+		impure, err := Impure(self.Left, envm, envp)
+		if err == nil && !impure {
+			return Impure(self.Right, envm, envp)
 		}
-		return pure, err
+		return impure, err
 	}
 	if self, ok := self.(Or); ok {
-		pure, err := IsPure(self.Left, envm, envp, branch)
-		if err == nil && pure {
-			return IsPure(self.Right, envm, envp, branch)
+		impure, err := Impure(self.Left, envm, envp)
+		if err == nil && !impure {
+			return Impure(self.Right, envm, envp)
 		}
-		return pure, err
+		return impure, err
 	}
 	if self, ok := self.(Add); ok {
-		pure, err := IsPure(self.Left, envm, envp, branch)
-		if err == nil && pure {
-			return IsPure(self.Right, envm, envp, branch)
+		impure, err := Impure(self.Left, envm, envp)
+		if err == nil && !impure {
+			return Impure(self.Right, envm, envp)
 		}
-		return pure, err
+		return impure, err
 	}
 	if self, ok := self.(Sub); ok {
-		pure, err := IsPure(self.Left, envm, envp, branch)
-		if err == nil && pure {
-			return IsPure(self.Right, envm, envp, branch)
+		impure, err := Impure(self.Left, envm, envp)
+		if err == nil && !impure {
+			return Impure(self.Right, envm, envp)
 		}
-		return pure, err
+		return impure, err
 	}
 	if self, ok := self.(Mul); ok {
-		pure, err := IsPure(self.Left, envm, envp, branch)
-		if err == nil && pure {
-			return IsPure(self.Right, envm, envp, branch)
+		impure, err := Impure(self.Left, envm, envp)
+		if err == nil && !impure {
+			return Impure(self.Right, envm, envp)
 		}
-		return pure, err
+		return impure, err
 	}
 	if self, ok := self.(Div); ok {
-		pure, err := IsPure(self.Left, envm, envp, branch)
-		if err == nil && pure {
-			return IsPure(self.Right, envm, envp, branch)
+		impure, err := Impure(self.Left, envm, envp)
+		if err == nil && !impure {
+			return Impure(self.Right, envm, envp)
 		}
-		return pure, err
+		return impure, err
 	}
 	if self, ok := self.(Less); ok {
-		pure, err := IsPure(self.Left, envm, envp, branch)
-		if err == nil && pure {
-			return IsPure(self.Right, envm, envp, branch)
+		impure, err := Impure(self.Left, envm, envp)
+		if err == nil && !impure {
+			return Impure(self.Right, envm, envp)
 		}
-		return pure, err
+		return impure, err
 	}
 	if self, ok := self.(Greater); ok {
-		pure, err := IsPure(self.Left, envm, envp, branch)
-		if err == nil && pure {
-			return IsPure(self.Right, envm, envp, branch)
+		impure, err := Impure(self.Left, envm, envp)
+		if err == nil && !impure {
+			return Impure(self.Right, envm, envp)
 		}
-		return pure, err
+		return impure, err
 	}
 	if self, ok := self.(Satisfies); ok {
-		return IsPure(self.Expression, envm, envp, branch)
+		return Impure(self.Expression, envm, envp)
 	}
 	if self, ok := self.(Not); ok {
-		return IsPure(self.Expression, envm, envp, branch)
+		return Impure(self.Expression, envm, envp)
 	}
 	if self, ok := self.(Raise); ok {
-		return IsPure(self.Expression, envm, envp, branch)
+		return Impure(self.Expression, envm, envp)
+	}
+	if self, ok := self.(Native); ok {
+		return self.Impure, nil
 	}
 	panic(reflect.TypeOf(self))
 }
@@ -848,30 +908,26 @@ func IsPure(self Expression, envm env.Environment[Macro], envp env.Environment[p
 // Optimize all tail-call nodes in
 // the given expression.
 // ---
-func Tail(self Expression, envm env.Environment[Macro]) Expression {
+func Tail(self Expression, envm env.Environment[*Macro]) Expression {
 	if self, ok := self.(Call); ok {
-		delegate, _ := envm.Traverse(self.Identifier)
-		if _, ok := delegate.(*Source); ok {
-			return Jump{
-				Identifier: self.Identifier,
-				Arguments:  self.Arguments,
-				Excerpt:    self.Excerpt,
-			}
+		return Jump{
+			Identifier: self.Identifier,
+			Arguments:  self.Arguments,
+			Excerpt:    self.Excerpt,
 		}
-		return self
 	}
 	if self, ok := self.(Switch); ok {
 		var buffer []Case
 		for _, branch := range self.Branches {
-			body := Tail(branch.Body, env.Environment[Macro]{
+			body := Tail(branch.Body, env.Environment[*Macro]{
 				Root:   envm.Root,
 				Parent: &envm,
-				Entries: func() env.Layer[Macro] {
-					buffer := env.Layer[Macro]{}
+				Entries: func() env.Layer[*Macro] {
+					buffer := env.Layer[*Macro]{}
 					for _, binding := range branch.Grammar.Bindings() {
-						buffer[binding.Name] = Placeholder{
-							identifier: binding.Name,
-							pattern:    binding.Pattern,
+						buffer[binding.Name] = &Macro{
+							Identifier: binding.Name,
+							Pattern:    binding.Pattern,
 						}
 					}
 					return buffer
@@ -885,27 +941,31 @@ func Tail(self Expression, envm env.Environment[Macro]) Expression {
 		return Switch{
 			Source:   self.Source,
 			Branches: buffer,
-			Otherwise: Tail(self.Otherwise, env.Environment[Macro]{
+			Otherwise: Tail(self.Otherwise, env.Environment[*Macro]{
 				Root:    envm.Root,
 				Parent:  &envm,
-				Entries: env.Layer[Macro]{},
+				Entries: env.Layer[*Macro]{},
 			}),
 			Excerpt: self.Excerpt,
 		}
 	}
-	if self, ok := self.(With); ok {
-		return With{
-			Identifier: self.Identifier,
-			Expression: self.Expression,
-			Body: Tail(self.Body, env.Environment[Macro]{
+	if self, ok := self.(Where); ok {
+		return Where{
+			Bindings: self.Bindings,
+			Body: Tail(self.Body, env.Environment[*Macro]{
 				Root:   envm.Root,
 				Parent: &envm,
-				Entries: env.Layer[Macro]{
-					self.Identifier: Placeholder{
-						identifier: self.Identifier,
-						pattern:    pat.StdNever,
-					},
-				},
+				Entries: func() env.Layer[*Macro] {
+					buffer := env.Layer[*Macro]{}
+					for _, binding := range self.Bindings {
+						buffer[binding.Identifier] = &Macro{
+							Identifier: binding.Identifier,
+							Pattern:    pat.StdNever,
+						}
+						continue
+					}
+					return buffer
+				}(),
 			}),
 			Excerpt: self.Excerpt,
 		}
@@ -913,15 +973,15 @@ func Tail(self Expression, envm env.Environment[Macro]) Expression {
 	if self, ok := self.(If); ok {
 		return If{
 			Condition: self.Condition,
-			Body: Tail(self.Body, env.Environment[Macro]{
+			Body: Tail(self.Body, env.Environment[*Macro]{
 				Root:    envm.Root,
 				Parent:  &envm,
-				Entries: env.Layer[Macro]{},
+				Entries: env.Layer[*Macro]{},
 			}),
-			Otherwise: Tail(self.Otherwise, env.Environment[Macro]{
+			Otherwise: Tail(self.Otherwise, env.Environment[*Macro]{
 				Root:    envm.Root,
 				Parent:  &envm,
-				Entries: env.Layer[Macro]{},
+				Entries: env.Layer[*Macro]{},
 			}),
 			Excerpt: self.Excerpt,
 		}
@@ -937,22 +997,23 @@ func Tail(self Expression, envm env.Environment[Macro]) Expression {
 // conditional expression.
 //
 // If an error occurs, it is returned instead.
-func Analyze(self Expression, envm env.Environment[Macro], envp env.Environment[pat.Pattern], branch env.Branch[Macro]) (Implication, error) {
+func Analyze(self Expression, envm env.Environment[*Macro], envp env.Environment[pat.Pattern]) (Implication, error) {
 	if self, ok := self.(Compare); ok {
 		acommutatively := func(left Expression, right Expression) (Implication, error) {
-			if left, ok := left.(Call); ok {
-				constant, err := left.IsConstant(envm, envp, branch)
-				if err == nil && constant {
-					pattern, err := Compile(right, envm, envp, branch)
+			if expression, ok := left.(Call); ok {
+				macro, _ := envm.Traverse(expression.Identifier)
+				constant := len(expression.Arguments) == 0 && !macro.Impure
+				if constant {
+					pattern, err := Compile(right, envm, envp)
 					if err == nil {
 						return &ImpFact{
-							identifier: left.Identifier,
+							identifier: expression.Identifier,
 							pattern:    pattern,
 						}, nil
 					}
 					return nil, err
 				}
-				return nil, err
+				return nil, nil
 			}
 			return nil, nil
 		}
@@ -973,22 +1034,23 @@ func Analyze(self Expression, envm env.Environment[Macro], envp env.Environment[
 		return nil, err
 	}
 	if self, ok := self.(Satisfies); ok {
-		if application, ok := self.Expression.(Call); ok {
-			constant, err := application.IsConstant(envm, envp, branch)
-			if err == nil && constant {
+		if expression, ok := self.Expression.(Call); ok {
+			macro, _ := envm.Traverse(expression.Identifier)
+			constant := len(expression.Arguments) == 0 && !macro.Impure
+			if constant {
 				return &ImpFact{
-					identifier: application.Identifier,
+					identifier: expression.Identifier,
 					pattern:    self.Pattern,
 				}, nil
 			}
-			return &ImpTop{}, err
+			return &ImpTop{}, nil
 		}
 		return &ImpTop{}, nil
 	}
 	if self, ok := self.(And); ok {
-		left, err := Analyze(self.Left, envm, envp, branch)
+		left, err := Analyze(self.Left, envm, envp)
 		if err == nil {
-			right, err := Analyze(self.Right, envm, envp, branch)
+			right, err := Analyze(self.Right, envm, envp)
 			if err == nil {
 				return &ImpAnd{
 					left:  left,
@@ -1000,9 +1062,9 @@ func Analyze(self Expression, envm env.Environment[Macro], envp env.Environment[
 		return nil, err
 	}
 	if self, ok := self.(Or); ok {
-		left, err := Analyze(self.Left, envm, envp, branch)
+		left, err := Analyze(self.Left, envm, envp)
 		if err == nil {
-			right, err := Analyze(self.Right, envm, envp, branch)
+			right, err := Analyze(self.Right, envm, envp)
 			if err == nil {
 				return &ImpOr{
 					left:  left,
@@ -1014,7 +1076,7 @@ func Analyze(self Expression, envm env.Environment[Macro], envp env.Environment[
 		return nil, err
 	}
 	if self, ok := self.(Not); ok {
-		implication, err := Analyze(self.Expression, envm, envp, branch)
+		implication, err := Analyze(self.Expression, envm, envp)
 		if err == nil {
 			return &ImpNot{
 				imp: implication,

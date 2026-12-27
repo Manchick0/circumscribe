@@ -7,13 +7,11 @@ import (
 	"strings"
 )
 
-type Grammar struct {
-	Sequence []Segment
-}
+type Grammar []Segment
 
-func (self *Grammar) Compile(environment env.Environment[Pattern]) error {
-	for n := range self.Sequence {
-		err := self.Sequence[n].Compile(environment)
+func (self Grammar) Compile(environment env.Environment[Pattern]) error {
+	for n := range self {
+		err := self[n].Compile(environment)
 		if err == nil {
 			continue
 		}
@@ -24,8 +22,8 @@ func (self *Grammar) Compile(environment env.Environment[Pattern]) error {
 
 // Match the given language against the grammar.
 // ---
-func (self *Grammar) Match(language string) map[string]string {
-	return matchSequence(language, self.Sequence, env.Environment[string]{
+func (self Grammar) Match(language string) map[string]string {
+	return matchSequence(language, self, env.Environment[string]{
 		Root:    nil,
 		Parent:  nil,
 		Entries: env.Layer[string]{},
@@ -44,10 +42,10 @@ func (self *Grammar) Match(language string) map[string]string {
 // When matching against a specific value, it will
 // correspond to the respective pattern if the
 // match succeeded.
-func (self *Grammar) Pattern() Pattern {
-	if len(self.Sequence) > 0 {
-		buffer := self.Sequence[0].pattern
-		for _, segment := range self.Sequence[1:] {
+func (self Grammar) Pattern() Pattern {
+	if len(self) > 0 {
+		buffer := self[0].pattern
+		for _, segment := range self[1:] {
 			buffer = Product(buffer, segment.pattern)
 		}
 		return buffer
@@ -55,7 +53,7 @@ func (self *Grammar) Pattern() Pattern {
 	return StdE
 }
 
-func (self *Grammar) Bindings() []struct {
+func (self Grammar) Bindings() []struct {
 	Name    string
 	Pattern Pattern
 } {
@@ -63,7 +61,7 @@ func (self *Grammar) Bindings() []struct {
 		Name    string
 		Pattern Pattern
 	}
-	for _, segment := range self.Sequence {
+	for _, segment := range self {
 		if segment.name == nil {
 			continue
 		}
@@ -171,7 +169,10 @@ func ReadGrammar(reader *source.Reader) (Grammar, error) {
 						if reader.ReadSyntax(">") {
 							continue
 						}
-						return Grammar{}, source.Diagnose("Expected '>'", reader.PointExcerpt())
+						return Grammar{}, source.Diagnostic{
+							Message: "Expected '>'",
+							Excerpt: reader.PointExcerpt(),
+						}
 					}
 					return Grammar{}, err
 				}
@@ -184,13 +185,9 @@ func ReadGrammar(reader *source.Reader) (Grammar, error) {
 						machine: nil,
 						pattern: Literal(buffer.String()),
 					})
-					return Grammar{
-						Sequence: sequence,
-					}, nil
+					return sequence, nil
 				}
-				return Grammar{
-					Sequence: sequence,
-				}, nil
+				return sequence, nil
 			}
 			if reader.ReadOnly("\\") {
 				if reader.ReadOnly("|") {
@@ -229,21 +226,25 @@ func ReadGrammar(reader *source.Reader) (Grammar, error) {
 					buffer.WriteRune('\b')
 					continue
 				}
-				return Grammar{}, source.Diagnose("Unrecognized escape sequence", reader.PointExcerpt())
+				return Grammar{}, source.Diagnostic{
+					Message: "Unrecognized escape sequence",
+					Excerpt: reader.PointExcerpt(),
+				}
 			}
 			buffer.WriteRune(reader.Read())
 		}
-		return Grammar{}, source.Diagnose("Expected '|'", reader.PointExcerpt())
+		return Grammar{}, source.Diagnostic{
+			Message: "Expected '|'",
+			Excerpt: reader.PointExcerpt(),
+		}
 	}
 	pattern, err := ReadPattern(reader, PrecAll)
 	if err == nil {
-		return Grammar{
-			Sequence: []Segment{{
-				name:    nil,
-				machine: nil,
-				pattern: pattern,
-			}},
-		}, nil
+		return Grammar{{
+			name:    nil,
+			machine: nil,
+			pattern: pattern,
+		}}, nil
 	}
 	return Grammar{}, err
 }
