@@ -437,6 +437,29 @@ func Compile(self Expression, envm env.Environment[*Macro], envp env.Environment
 			Excerpt: self.Excerpt,
 		}
 	}
+	if self, ok := self.(Jump); ok {
+		if macro, ok := envm.Traverse(self.Identifier); ok {
+			if len(self.Arguments) == len(macro.Parameters) {
+				for n, parameter := range macro.Parameters {
+					argument := self.Arguments[n]
+					_, err := Expect(argument, envm, envp, parameter.Pattern)
+					if err == nil {
+						continue
+					}
+					return nil, err
+				}
+				return macro.Pattern, nil
+			}
+			return nil, source.Diagnostic{
+				Message: fmt.Sprintf("'%s' expects %d arguments, but %d were provided", self.Identifier, len(macro.Parameters), len(self.Arguments)),
+				Excerpt: self.Excerpt,
+			}
+		}
+		return nil, source.Diagnostic{
+			Message: fmt.Sprintf("Could not resolve identifier '%s'", self.Identifier),
+			Excerpt: self.Excerpt,
+		}
+	}
 	if self, ok := self.(Switch); ok {
 		_, err := Compile(self.Source, envm, envp)
 		if err == nil {
@@ -740,6 +763,17 @@ func Impure(self Expression, envm env.Environment[*Macro], envp env.Environment[
 		return false, nil
 	}
 	if self, ok := self.(Call); ok {
+		for _, argument := range self.Arguments {
+			impure, err := Impure(argument, envm, envp)
+			if err == nil && !impure {
+				continue
+			}
+			return impure, err
+		}
+		macro, _ := envm.Traverse(self.Identifier)
+		return macro.Impure, nil
+	}
+	if self, ok := self.(Jump); ok {
 		for _, argument := range self.Arguments {
 			impure, err := Impure(argument, envm, envp)
 			if err == nil && !impure {

@@ -232,6 +232,30 @@ func Graph(root env.Environment[*ast.Macro]) ([]*Vertex, error) {
 				Excerpt: self.Excerpt,
 			}
 		}
+		if self, ok := self.(ast.Jump); ok {
+			if m, ok := environment.Traverse(self.Identifier); ok {
+				for _, argument := range self.Arguments {
+					err := step(argument, from, environment)
+					if err == nil {
+						continue
+					}
+					return err
+				}
+				if n, ok := root.Traverse(self.Identifier); ok && m == n {
+					vertex := vertex(n)
+					if slices.Contains(from.Edges, vertex) {
+						return nil
+					}
+					from.Edges = append(from.Edges, vertex)
+					return nil
+				}
+				return nil
+			}
+			return source.Diagnostic{
+				Message: fmt.Sprintf("Could not resolve identifier '%s'", self.Identifier),
+				Excerpt: self.Excerpt,
+			}
+		}
 		if self, ok := self.(ast.Switch); ok {
 			err := step(self.Source, from, environment)
 			if err == nil {

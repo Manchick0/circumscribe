@@ -163,7 +163,7 @@ def gt: |\u003E|
 # ---
 # An alias for the '|' symbol.
 #
-# @since 6.0.0
+# @since 0.6.0
 def bar: |\u007C|
 
 # ord(w)

@@ -118,7 +118,7 @@ var (
 	}
 	// length()
 	// ---
-	// Compute the length of the given snippet.
+	// Compute the length of the given snippet in runes.
 	StdLength = &ast.Macro{
 		Identifier: "length",
 		Parameters: []ast.Parameter{{"source", pat.StdAny}},
@@ -127,7 +127,7 @@ var (
 				source, _ := envm.Traverse("source")
 				snippet, err := source.Evaluate(*envm.Root, *envp.Root, []string{}, recursion)
 				if err == nil {
-					return strconv.Itoa(len(snippet)), nil, nil
+					return strconv.Itoa(utf8.RuneCountInString(snippet)), nil, nil
 				}
 				return snippet, nil, err
 			},
@@ -963,8 +963,19 @@ func stdlib() (env.Environment[*ast.Macro], env.Environment[pat.Pattern], error)
 					return env.Environment[*ast.Macro]{}, env.Environment[pat.Pattern]{}, err
 				}
 			}
-
-			return envm, envp, nil
+			graph, err := flow.Graph(envm)
+			if err == nil {
+				sccs := flow.Tarjan(graph)
+				for _, scc := range sccs {
+					err := flow.Compile(scc, envm, envp)
+					if err == nil {
+						continue
+					}
+					return env.Environment[*ast.Macro]{}, env.Environment[pat.Pattern]{}, err
+				}
+				return envm, envp, nil
+			}
+			return env.Environment[*ast.Macro]{}, env.Environment[pat.Pattern]{}, err
 		}
 		return env.Environment[*ast.Macro]{}, env.Environment[pat.Pattern]{}, err
 	}

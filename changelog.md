@@ -1,3 +1,20 @@
+# circumscribe 0.6.1
+> December 27, 2026
+
+Alter the standard library compilation
+and correct the 'length()' macro.
+
+- The standard 'length()' macro now
+  properly counts UTF-8 characters 
+  instead of bytes.
+
+- The standard library is now compiled
+  upon being loaded separately from
+  user files, then recompiled again.
+
+- Fix the '@since' annotation of the
+  standard 'bar' macro.
+
 # circumscribe 0.6.0
 > December 27, 2026
 
