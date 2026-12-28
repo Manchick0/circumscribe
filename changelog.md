@@ -1,3 +1,10 @@
+# circumscribe 0.6.5
+> December 28, 2026
+
+Resolve an unwanted fallthrough
+in the codebase, leading to 
+context files not being loaded.
+
 # circumscribe 0.6.4
 > December 28, 2026
 

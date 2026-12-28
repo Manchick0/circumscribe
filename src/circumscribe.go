@@ -824,20 +824,20 @@ func initEnvironment(flags Flags) (env.Environment[*ast.Macro], env.Environment[
 			// ---
 			if !flags.standard {
 				context, err := flags.ResolveContext()
-				if err == nil {
-					for _, path := range context {
-						name, err := filepath.Rel(cwd, path)
+				if err != nil {
+					return env.Environment[*ast.Macro]{}, env.Environment[pat.Pattern]{}, err
+				}
+				for _, path := range context {
+					name, err := filepath.Rel(cwd, path)
+					if err == nil {
+						err := load(name, path, &envm, &envp)
 						if err == nil {
-							err := load(name, path, &envm, &envp)
-							if err == nil {
-								continue
-							}
-							return env.Environment[*ast.Macro]{}, env.Environment[pat.Pattern]{}, err
+							continue
 						}
 						return env.Environment[*ast.Macro]{}, env.Environment[pat.Pattern]{}, err
 					}
+					return env.Environment[*ast.Macro]{}, env.Environment[pat.Pattern]{}, err
 				}
-				return env.Environment[*ast.Macro]{}, env.Environment[pat.Pattern]{}, err
 			}
 			for _, entry := range envp.Entries {
 				_, err := entry.Compile(envp, env.Branch[pat.Pattern]{})
