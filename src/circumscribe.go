@@ -14,7 +14,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"regexp"
 	"runtime"
 	"strconv"
@@ -649,18 +648,21 @@ func substituteFile(path string, envm env.Environment[*ast.Macro], envp env.Envi
 		if err == nil {
 			content, err := os.ReadFile(path)
 			if err == nil {
-				s10n, err := substitute(name, string(content), envm, envp)
-				if err == nil {
-					// If neither [-o <path>] nor [--output <path>]
-					// was provided, write to the stdout by default.
-					if flags.output == nil {
-						fmt.Print(s10n)
-						return nil
+				if utf8.ValidString(string(content)) {
+					s10n, err := substitute(name, string(content), envm, envp)
+					if err == nil {
+						// If neither [-o <path>] nor [--output <path>]
+						// was provided, write to the stdout by default.
+						if flags.output == nil {
+							fmt.Print(s10n)
+							return nil
+						}
+						// Otherwise, write to the provided path.
+						return os.WriteFile(*flags.output, []byte(s10n), 0644)
 					}
-					// Otherwise, write to the provided path.
-					return os.WriteFile(*flags.output, []byte(s10n), 0644)
+					return err
 				}
-				return err
+				return fmt.Errorf("'%s' contains invalid UTF-8", path)
 			}
 			return err
 		}
@@ -679,64 +681,70 @@ func substituteDir(path string, envm env.Environment[*ast.Macro], envp env.Envir
 			if err == nil {
 				content, err := os.ReadFile(child)
 				if err == nil {
-					// We should output elsewhere
-					if flags.output != nil {
-						submatch := Circumscribed.FindStringSubmatch(entry)
-						sibling := filepath.Join(*flags.output, filepath.Dir(rel))
-						if submatch != nil {
-							err := os.MkdirAll(sibling, 0755)
-							if err == nil {
-								timestamp := time.Now()
-								s10n, err := substitute(rel, string(content), envm, envp)
-								elapsed := time.Since(timestamp)
+					if utf8.ValidString(string(content)) {
+						// We should output elsewhere
+						if flags.output != nil {
+							submatch := Circumscribed.FindStringSubmatch(entry)
+							sibling := filepath.Join(*flags.output, filepath.Dir(rel))
+							if submatch != nil {
+								err := os.MkdirAll(sibling, 0755)
 								if err == nil {
-									normalized := func() string {
-										if len(submatch) > 1 {
-											return fmt.Sprintf("%s.%s", submatch[1], submatch[2])
+									timestamp := time.Now()
+									s10n, err := substitute(rel, string(content), envm, envp)
+									elapsed := time.Since(timestamp)
+									if err == nil {
+										normalized := func() string {
+											if submatch[2] != "" {
+												return fmt.Sprintf("%s.%s", submatch[1], submatch[2])
+											}
+											return submatch[1]
+										}()
+										if flags.report {
+											fmt.Printf("+ %s %dms\n", sgr.Escape(rel, sgr.Lemon), elapsed.Milliseconds())
 										}
-										return submatch[1]
-									}()
-									if flags.report {
-										fmt.Printf("+ %s %dms\n", sgr.Escape(rel, sgr.Lemon), elapsed.Milliseconds())
+										return os.WriteFile(filepath.Join(sibling, normalized), []byte(s10n), 0644)
 									}
-									return os.WriteFile(filepath.Join(sibling, normalized), []byte(s10n), 0644)
+									return err
 								}
 								return err
 							}
-							return err
-						}
-						// Otherwise, if 'mirror' is set,
-						// copy the file unmodified.
-						if flags.mirror {
-							err := os.MkdirAll(sibling, 0755)
-							if err == nil {
-								if flags.report {
-									fmt.Printf("- %s \n", sgr.Escape(rel, sgr.Slate))
+							// Otherwise, if 'mirror' is set,
+							// copy the file unmodified.
+							if flags.mirror {
+								err := os.MkdirAll(sibling, 0755)
+								if err == nil {
+									if flags.report {
+										fmt.Printf("- %s \n", sgr.Escape(rel, sgr.Slate))
+									}
+									return os.WriteFile(filepath.Join(sibling, entry), content, 0644)
 								}
-								return os.WriteFile(filepath.Join(sibling, entry), content, 0644)
+								return err
+							}
+							return nil
+						}
+						// Otherwise, substitute in-place.
+						// ---
+						// Since the 'mirror' flag has no effect
+						// in this case, we only proceed if the
+						// entry is circumscribed.
+						submatch := Circumscribed.FindStringSubmatch(entry)
+						if submatch != nil {
+							s10n, err := substitute(rel, string(content), envm, envp)
+							if err == nil {
+								normalized := func() string {
+									if submatch[2] != "" {
+										return fmt.Sprintf("%s.%s", submatch[1], submatch[2])
+									}
+									return submatch[1]
+								}()
+								return os.WriteFile(filepath.Join(parent, normalized), []byte(s10n), 0644)
 							}
 							return err
 						}
 						return nil
 					}
-					// Otherwise, substitute in-place.
-					// ---
-					// Since the 'mirror' flag has no effect
-					// in this case, we only proceed if the
-					// entry is circumscribed.
-					submatch := Circumscribed.FindStringSubmatch(entry)
-					if submatch != nil {
-						s10n, err := substitute(rel, string(content), envm, envp)
-						if err == nil {
-							normalized := func() string {
-								if len(submatch) > 1 {
-									return fmt.Sprintf("%s.%s", submatch[1], submatch[2])
-								}
-								return submatch[1]
-							}()
-							return os.WriteFile(filepath.Join(parent, normalized), []byte(s10n), 0644)
-						}
-						return err
+					if flags.report {
+						fmt.Printf(sgr.Escape("/ '%s' contains invalid UTF-8, ignoring...\n", sgr.Slate), rel)
 					}
 					return nil
 				}
@@ -806,169 +814,30 @@ func substitute(name string, content string, envm env.Environment[*ast.Macro], e
 // from the appropriate context.
 // ---
 func initEnvironment(flags Flags) (env.Environment[*ast.Macro], env.Environment[pat.Pattern], error) {
-	stdm, stdp, err := stdlib()
-	if flags.standard {
-		return stdm, stdp, err
-	}
+	envm, envp, err := stdlib()
 	if err == nil {
 		cwd, err := os.Getwd()
 		if err == nil {
-			context, err := flags.ResolveContext()
-			if err == nil {
-				envm, envp := env.Environment[*ast.Macro]{
-					Root:    nil,
-					Parent:  &stdm,
-					Entries: env.Layer[*ast.Macro]{},
-				}, env.Environment[pat.Pattern]{
-					Root:    nil,
-					Parent:  &stdp,
-					Entries: env.Layer[pat.Pattern]{},
-				}
-				// Self-hosting the userspace
-				envm.Root, envp.Root = &envm, &envp
-				for _, ctx := range context {
-					content, err := os.ReadFile(ctx)
-					if err == nil {
-						name, err := filepath.Rel(cwd, ctx)
-						if err == nil {
-							reader := source.NewReader(name, string(content))
-							for {
-								entry, err := parser.ReadEntry(&reader)
-								if err == nil {
-									if entry != nil {
-										if entry, ok := entry.(parser.Macro); ok {
-											if _, ok := envm.Entries[entry.Identifier]; ok {
-												return env.Environment[*ast.Macro]{},
-													env.Environment[pat.Pattern]{},
-													source.Diagnostic{
-														Message: fmt.Sprintf("Duplicate declaration of '%s'", entry.Identifier),
-														Excerpt: entry.Excerpt,
-													}
-											}
-											envm.Entries[entry.Identifier] = entry.Macro
-											continue
-										}
-										if entry, ok := entry.(parser.Pattern); ok {
-											if _, ok := envp.Entries[entry.Identifier]; ok {
-												return env.Environment[*ast.Macro]{},
-													env.Environment[pat.Pattern]{},
-													source.Diagnostic{
-														Message: fmt.Sprintf("Duplicate declaration of '%s'", entry.Identifier),
-														Excerpt: entry.Excerpt,
-													}
-											}
-											envp.Entries[entry.Identifier] = entry.Pattern
-											continue
-										}
-										panic(reflect.TypeOf(entry))
-									}
-									break
-								}
-								return env.Environment[*ast.Macro]{}, env.Environment[pat.Pattern]{}, err
-							}
-							continue
-						}
-						return env.Environment[*ast.Macro]{}, env.Environment[pat.Pattern]{}, err
-					}
-					return env.Environment[*ast.Macro]{}, env.Environment[pat.Pattern]{}, err
-				}
-				for _, entry := range envp.Entries {
-					_, err := entry.Compile(envp, env.Branch[pat.Pattern]{})
-					if err != nil {
-						return env.Environment[*ast.Macro]{}, env.Environment[pat.Pattern]{}, err
-					}
-				}
-				graph, err := flow.Graph(envm)
+			// Load the requested context,
+			// unless the --standard flag
+			// was provided.
+			// ---
+			if !flags.standard {
+				context, err := flags.ResolveContext()
 				if err == nil {
-					sccs := flow.Tarjan(graph)
-					for _, scc := range sccs {
-						err := flow.Compile(scc, envm, envp)
+					for _, path := range context {
+						name, err := filepath.Rel(cwd, path)
 						if err == nil {
-							continue
+							err := load(name, path, &envm, &envp)
+							if err == nil {
+								continue
+							}
+							return env.Environment[*ast.Macro]{}, env.Environment[pat.Pattern]{}, err
 						}
 						return env.Environment[*ast.Macro]{}, env.Environment[pat.Pattern]{}, err
 					}
-					return envm, envp, nil
 				}
 				return env.Environment[*ast.Macro]{}, env.Environment[pat.Pattern]{}, err
-			}
-			return env.Environment[*ast.Macro]{}, env.Environment[pat.Pattern]{}, err
-		}
-		return env.Environment[*ast.Macro]{}, env.Environment[pat.Pattern]{}, err
-	}
-	return env.Environment[*ast.Macro]{}, env.Environment[pat.Pattern]{}, err
-}
-
-func stdlib() (env.Environment[*ast.Macro], env.Environment[pat.Pattern], error) {
-	root, err := root()
-	if err == nil {
-		content, err := os.ReadFile(filepath.Join(root, STANDARD))
-		if err == nil {
-			reader := source.NewReader(STANDARD, string(content))
-			envm, envp := env.Environment[*ast.Macro]{
-				Root: nil,
-				Parent: &env.Environment[*ast.Macro]{
-					Root:   nil,
-					Parent: nil,
-					// Intrinsic
-					Entries: env.Layer[*ast.Macro]{
-						"contains'":  StdContains,
-						"uppercase'": StdUppercase,
-						"lowercase'": StdLowercase,
-						"reverse'":   StdReverse,
-						"length'":    StdLength,
-						"shell'":     StdShell,
-						"evaluate'":  StdEval,
-						"head'":      StdHead,
-						"tail'":      StdTail,
-						"trim'":      StdTrim,
-						"read'":      StdRead,
-						"env'":       StdEnv,
-						"chr'":       StdChr,
-						"ord'":       StdOrd,
-					},
-				},
-				Entries: env.Layer[*ast.Macro]{},
-			}, env.Environment[pat.Pattern]{
-				Root:    nil,
-				Parent:  nil,
-				Entries: env.Layer[pat.Pattern]{},
-			}
-			// Self-host the standard library
-			envm.Root, envp.Root = &envm, &envp
-			for {
-				entry, err := parser.ReadEntry(&reader)
-				if err != nil {
-					return env.Environment[*ast.Macro]{}, env.Environment[pat.Pattern]{}, err
-				}
-				if entry != nil {
-					if entry, ok := entry.(parser.Macro); ok {
-						if _, ok := envm.Entries[entry.Identifier]; ok {
-							return env.Environment[*ast.Macro]{},
-								env.Environment[pat.Pattern]{},
-								source.Diagnostic{
-									Message: fmt.Sprintf("Duplicate declaration of '%s'", entry.Identifier),
-									Excerpt: entry.Excerpt,
-								}
-						}
-						envm.Entries[entry.Identifier] = entry.Macro
-						continue
-					}
-					if entry, ok := entry.(parser.Pattern); ok {
-						if _, ok := envp.Entries[entry.Identifier]; ok {
-							return env.Environment[*ast.Macro]{},
-								env.Environment[pat.Pattern]{},
-								source.Diagnostic{
-									Message: fmt.Sprintf("Duplicate declaration of '%s'", entry.Identifier),
-									Excerpt: entry.Excerpt,
-								}
-						}
-						envp.Entries[entry.Identifier] = entry.Pattern
-						continue
-					}
-					panic(reflect.TypeOf(entry))
-				}
-				break
 			}
 			for _, entry := range envp.Entries {
 				_, err := entry.Compile(envp, env.Branch[pat.Pattern]{})
@@ -993,6 +862,89 @@ func stdlib() (env.Environment[*ast.Macro], env.Environment[pat.Pattern], error)
 		return env.Environment[*ast.Macro]{}, env.Environment[pat.Pattern]{}, err
 	}
 	return env.Environment[*ast.Macro]{}, env.Environment[pat.Pattern]{}, err
+}
+
+func stdlib() (env.Environment[*ast.Macro], env.Environment[pat.Pattern], error) {
+	root, err := root()
+	if err == nil {
+		envm, envp := env.Environment[*ast.Macro]{
+			Root: nil,
+			Parent: &env.Environment[*ast.Macro]{
+				Root:   nil,
+				Parent: nil,
+				// Intrinsic
+				Entries: env.Layer[*ast.Macro]{
+					"contains'":  StdContains,
+					"uppercase'": StdUppercase,
+					"lowercase'": StdLowercase,
+					"reverse'":   StdReverse,
+					"length'":    StdLength,
+					"shell'":     StdShell,
+					"evaluate'":  StdEval,
+					"head'":      StdHead,
+					"tail'":      StdTail,
+					"trim'":      StdTrim,
+					"read'":      StdRead,
+					"env'":       StdEnv,
+					"chr'":       StdChr,
+					"ord'":       StdOrd,
+				},
+			},
+			Entries: env.Layer[*ast.Macro]{},
+		}, env.Environment[pat.Pattern]{
+			Root:    nil,
+			Parent:  nil,
+			Entries: env.Layer[pat.Pattern]{},
+		}
+		// Self-host the standard library
+		envm.Root, envp.Root = &envm, &envp
+		err := load(STANDARD, filepath.Join(root, STANDARD), &envm, &envp)
+		if err == nil {
+			return envm, envp, err
+		}
+		return env.Environment[*ast.Macro]{}, env.Environment[pat.Pattern]{}, err
+	}
+	return env.Environment[*ast.Macro]{}, env.Environment[pat.Pattern]{}, err
+}
+
+func load(name string, path string, envm *env.Environment[*ast.Macro], envp *env.Environment[pat.Pattern]) error {
+	content, err := os.ReadFile(path)
+	if err == nil {
+		if utf8.ValidString(string(content)) {
+			reader := source.NewReader(name, string(content))
+			for {
+				definition, err := parser.ReadDefinition(&reader)
+				if err == nil {
+					if definition == nil {
+						break
+					}
+					if entry, ok := definition.(parser.Macro); ok {
+						if _, ok := envm.Entries[entry.Identifier]; ok {
+							return source.Diagnostic{
+								Message: fmt.Sprintf("Duplicate declaration of '%s'", entry.Identifier),
+								Excerpt: entry.Excerpt,
+							}
+						}
+						envm.Entries[entry.Identifier] = entry.Macro
+						continue
+					}
+					definition := definition.(parser.Pattern)
+					if _, ok := envp.Entries[definition.Identifier]; ok {
+						return source.Diagnostic{
+							Message: fmt.Sprintf("Duplicate declaration of '%s'", definition.Identifier),
+							Excerpt: definition.Excerpt,
+						}
+					}
+					envp.Entries[definition.Identifier] = definition.Pattern
+					continue
+				}
+				return err
+			}
+			return nil
+		}
+		return fmt.Errorf("circumscribe: The requested context file '%s' contains invalid UTF-8", name)
+	}
+	return err
 }
 
 func root() (string, error) {

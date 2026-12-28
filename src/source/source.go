@@ -146,7 +146,7 @@ func (self *Reader) ReadIdentifier() (string, error) {
 		var buffer strings.Builder
 		for self.CanRead() {
 			c := self.Peek()
-			if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '\'' || c == '_' || c == '.' {
+			if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '\'' || c == '_' {
 				buffer.WriteRune(self.Read())
 				continue
 			}
@@ -233,16 +233,16 @@ func (self *Reader) ReadWord(sequence string) bool {
 }
 
 func (self *Reader) IsAt(sequence string) bool {
-	if self.CanRead() {
-		for n := 0; n < len(sequence); n++ {
+	for n := 0; n < len(sequence); n++ {
+		if int(self.position)+(n) < len(self.source.content) {
 			if self.source.content[self.position+uint64(n)] == sequence[n] {
 				continue
 			}
 			return false
 		}
-		return true
+		return false
 	}
-	return false
+	return true
 }
 
 func (self *Reader) SkipWhitespace() bool {

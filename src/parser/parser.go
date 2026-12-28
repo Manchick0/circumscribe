@@ -248,7 +248,7 @@ func ReadExpression(reader *source.Reader, precedence int, escape bool) (ast.Exp
 					}, precedence, escape)
 				}
 				for reader.SkipWhitespace() {
-					argument, diagnostic := ReadExpression(reader, precedence, escape)
+					argument, diagnostic := ReadExpression(reader, PrecAll, escape)
 					if diagnostic == nil {
 						buffer = append(buffer, argument)
 						if reader.ReadSyntax(",") {
@@ -390,7 +390,7 @@ func ReadTrailing(reader *source.Reader, expression ast.Expression, precedence i
 		return nil, err
 	}
 	if precedence >= PrecOr && reader.ReadWord("or") {
-		right, err := ReadExpression(reader, PrecAdd, escape)
+		right, err := ReadExpression(reader, PrecAnd, escape)
 		if err == nil {
 			return ReadTrailing(reader, ast.Or{
 				Left:    expression,
@@ -439,7 +439,7 @@ func ReadTrailing(reader *source.Reader, expression ast.Expression, precedence i
 	return expression, nil
 }
 
-func ReadEntry(reader *source.Reader) (Definition, error) {
+func ReadDefinition(reader *source.Reader) (Definition, error) {
 	if reader.SkipWhitespace() {
 		position := reader.Position()
 		if reader.ReadWord("def") {

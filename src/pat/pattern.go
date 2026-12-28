@@ -161,6 +161,7 @@ func (self *sum) Compile(environment env.Environment[Pattern], branch env.Branch
 		if err == nil {
 			right, err := self.right.Compile(environment, branch)
 			if err == nil {
+				left := left.shift(0)
 				right := right.shift(len(left.transition))
 				self.machine = &nFA{
 					initial:       uint16(len(left.transition) + len(right.transition)),
@@ -221,6 +222,7 @@ func (self *product) Compile(environment env.Environment[Pattern], branch env.Br
 		if err == nil {
 			right, err := self.right.Compile(environment, branch)
 			if err == nil {
+				left := left.shift(0)
 				right := right.shift(len(left.transition))
 				self.machine = &nFA{
 					initial:       left.initial,
@@ -230,12 +232,7 @@ func (self *product) Compile(environment env.Environment[Pattern], branch env.Br
 					deterministic: nil,
 				}
 				for _, accept := range left.accept {
-					// The transitions are empty, hence we
-					// can write over them. We explicitly
-					// replace the transition table because
-					// who the fuck stops us?
-					self.machine.transition[accept] = []thread{}
-					self.machine.epsilon[accept] = []uint16{right.initial}
+					self.machine.epsilon[accept] = append(self.machine.epsilon[accept], right.initial)
 				}
 				return self.machine, nil
 			}
@@ -947,26 +944,15 @@ func ReadPattern(reader *source.Reader, precedence int) (Pattern, error) {
 			}
 			return nil, err
 		}
-		var buffer strings.Builder
-		for reader.CanRead() {
-			color := reader.Peek()
-			if color >= 'a' && color <= 'z' || color >= 'A' && color <= 'Z' || color == '\'' || color == '_' {
-				buffer.WriteRune(reader.Read())
-				continue
-			}
-			break
-		}
-		if buffer.Len() > 0 {
+		identifier, err := reader.ReadIdentifier()
+		if err == nil {
 			return readTrailing(reader, &reference{
-				identifier: buffer.String(),
+				identifier: identifier,
 				excerpt:    reader.Excerpt(position),
 				machine:    nil,
 			}, precedence)
 		}
-		return nil, source.Diagnostic{
-			Message: "Expected an identifier",
-			Excerpt: reader.PointExcerpt(),
-		}
+		return nil, err
 	}
 	return nil, source.Diagnostic{
 		Message: "Expected a pattern",

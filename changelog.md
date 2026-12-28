@@ -1,8 +1,28 @@
+# circumscribe 0.6.4
+> December 28, 2026
+
+Resolve a handful of bugs in the codebase,
+leading to a better overall experience.
+
+- Revert the introduction of dots in
+  identifiers due to their conflict
+  with the ellipsis operator.
+
+- Type narrowing now only works against
+  a literal, resolving a bunch of related
+  bugs.
+
+- The standard library is now loaded
+  together with userspace code; you
+  may no longer shadow crucial patterns.
+
 # circumscribe 0.6.3
+> December 28, 2026
 
 Resolve a crucial pattern bug.
 
 # circumscribe 0.6.2
+> December 27, 2026
 
 Substitution of files w/o an extension
 no longer produces a trailing dot.

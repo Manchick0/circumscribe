@@ -325,7 +325,7 @@ func Evaluate(self Expression, envm env.Environment[*Macro], envp env.Environmen
 			if diagnostic == nil && bounce == nil {
 				left, _ := new(big.Int).SetString(left, 10)
 				right, _ := new(big.Int).SetString(right, 10)
-				if left.Cmp(big.NewInt(0)) != 0 {
+				if right.Cmp(big.NewInt(0)) != 0 {
 					quotient := new(big.Int).Div(left, right)
 					return quotient.Text(10), nil, nil
 				}
@@ -611,7 +611,11 @@ func Compile(self Expression, envm env.Environment[*Macro], envp env.Environment
 	if self, ok := self.(Satisfies); ok {
 		_, err := Compile(self.Expression, envm, envp)
 		if err == nil {
-			return pat.StdBoolean, nil
+			_, err := self.Pattern.Compile(envp, env.Branch[pat.Pattern]{})
+			if err == nil {
+				return pat.StdBoolean, nil
+			}
+			return nil, err
 		}
 		return nil, err
 	}
@@ -1035,17 +1039,16 @@ func Analyze(self Expression, envm env.Environment[*Macro], envp env.Environment
 	if self, ok := self.(Compare); ok {
 		acommutatively := func(left Expression, right Expression) (Implication, error) {
 			if expression, ok := left.(Call); ok {
-				macro, _ := envm.Traverse(expression.Identifier)
-				constant := len(expression.Arguments) == 0 && !macro.Impure
-				if constant {
-					pattern, err := Compile(right, envm, envp)
-					if err == nil {
+				if literal, ok := IsLiteral(right); ok {
+					macro, _ := envm.Traverse(expression.Identifier)
+					constant := len(expression.Arguments) == 0 && !macro.Impure
+					if constant {
 						return &ImpFact{
 							identifier: expression.Identifier,
-							pattern:    pattern,
+							pattern:    pat.Literal(literal),
 						}, nil
 					}
-					return nil, err
+					return nil, nil
 				}
 				return nil, nil
 			}
@@ -1119,4 +1122,27 @@ func Analyze(self Expression, envm env.Environment[*Macro], envp env.Environment
 		return nil, err
 	}
 	return &ImpTop{}, nil
+}
+
+// This is the prime place for future
+// constant folding, just like what we
+// had in the earliest versions of
+// circumscribe.
+// ---
+func IsLiteral(expression Expression) (string, bool) {
+	if self, ok := expression.(Snippet); ok {
+		var buffer strings.Builder
+		for _, segment := range self.Children {
+			if literal, ok := IsLiteral(segment); ok {
+				buffer.WriteString(literal)
+				continue
+			}
+			return "No, you stink!", false
+		}
+		return buffer.String(), true
+	}
+	if self, ok := expression.(Literal); ok {
+		return self.Literal, true
+	}
+	return "You stink! Ewww!", false
 }
