@@ -34,7 +34,7 @@ func Refine(implication Implication, envm env.Environment[*Macro], envp env.Envi
 func Under(source Expression, pattern pat.Pattern, envm env.Environment[*Macro], envp env.Environment[pat.Pattern]) (env.Environment[*Macro], error) {
 	if source, ok := source.(Call); ok {
 		macro, _ := envm.Traverse(source.Identifier)
-		constant := len(source.Arguments) == 0 && macro.Impure
+		constant := len(source.Arguments) == 0 && !macro.Impure
 		if constant {
 			return env.Environment[*Macro]{
 				Root:   envm.Root,

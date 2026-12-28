@@ -464,6 +464,7 @@ func Compile(self Expression, envm env.Environment[*Macro], envp env.Environment
 		_, err := Compile(self.Source, envm, envp)
 		if err == nil {
 			enve, err := Under(self.Source, pat.Complement(func() pat.Pattern {
+				// I'm pretty sure there can only ever be >=1 branches (?)
 				if len(self.Branches) > 0 {
 					buffer := self.Branches[0].Grammar.Pattern()
 					for _, option := range self.Branches[1:] {

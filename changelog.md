@@ -1,3 +1,15 @@
+# circumscribe 0.6.6
+> December 28, 2026
+
+Resolve a bug with an inverted purity
+check on some implications and
+introduce the 'status' command. 
+
+- The 'status' subcommand is a way to
+  determine whether your context files
+  contain any errors before you perform
+  any work.
+
 # circumscribe 0.6.5
 > December 28, 2026
 

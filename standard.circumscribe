@@ -262,7 +262,7 @@ def uppercase(source: any) -> any:
 # source.
 #
 # @since 0.1.0
-def contains(source: any, snippet: any) -> boolean: # hello
+def contains(source: any, snippet: any) -> boolean:
     contains'(source, snippet)
 
 # shell(expression)

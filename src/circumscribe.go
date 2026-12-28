@@ -47,7 +47,7 @@ substitute <path>      Substitute either the provided file or all circumscribed
                        [-s | --silent]      Do not report the substitution progress.
 
 evaluate <expression>  Evaluate the given expression, with regard to the definitions 
-                       in the appropriate context file.
+                       in the specified context files.
 
                        [-c <path>]         Read definitions from the given path
                        [--context <path>]  instead of the usual '.circumscribe'.
@@ -57,7 +57,17 @@ evaluate <expression>  Evaluate the given expression, with regard to the definit
                        [--standard]         require '.circumscribe'.
 
 infer <identifier>     Infer the type the given macro, with regard to the definitions 
-                       in the appropriate context file.
+                       in the specified context files.
+
+                       [-c <path>]         Read definitions from the given path
+                       [--context <path>]  instead of the usual '.circumscribe'.
+                                           May be repeated.
+
+                       [-std | -awk]        Only use the standard library, do not
+                       [--standard]         require '.circumscribe'.
+
+status                 Attempt to compile the specified context files
+                       and report any errors along the way.
 
                        [-c <path>]         Read definitions from the given path
                        [--context <path>]  instead of the usual '.circumscribe'.
@@ -590,6 +600,18 @@ func main() {
 					os.Exit(1)
 				}
 				fmt.Fprint(os.Stderr, USAGE)
+				os.Exit(1)
+			}
+			if options[0] == "status" {
+				timestamp := time.Now()
+				_, _, err := initEnvironment(flags)
+				elapsed := time.Since(timestamp)
+				if err == nil {
+					fmt.Println(sgr.Escape("✓", sgr.Lemon), sgr.Escape(fmt.Sprintf("%dms", elapsed.Milliseconds()), sgr.Slate))
+					os.Exit(0)
+				}
+				fmt.Fprintln(os.Stderr, err)
+				fmt.Println(sgr.Escape("×", sgr.Cranberry), sgr.Escape(fmt.Sprintf("%dms", elapsed.Milliseconds()), sgr.Slate))
 				os.Exit(1)
 			}
 			if options[0] == "init" {
