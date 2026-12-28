@@ -878,7 +878,7 @@ func disjoin(candidates [][2]rune) [][2]rune {
 		var buffer [][2]rune
 		for _, candidate := range candidates {
 			buffer = append(buffer, [2]rune{candidate[0], 1})
-			buffer = append(buffer, [2]rune{candidate[0], -1})
+			buffer = append(buffer, [2]rune{candidate[1], -1})
 		}
 		return buffer
 	}()

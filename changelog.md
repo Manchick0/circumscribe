@@ -1,3 +1,7 @@
+# circumscribe 0.6.3
+
+Resolve a crucial pattern bug.
+
 # circumscribe 0.6.2
 
 Substitution of files w/o an extension
